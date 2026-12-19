@@ -20,5 +20,11 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   clearAuth: () => ipcRenderer.invoke('ym:auth:clear'),
   updateDiscordPresence: (payload) => ipcRenderer.invoke('ym:discord:update', payload),
   clearDiscordPresence: () => ipcRenderer.invoke('ym:discord:clear'),
-  onDiscordStatus: (callback) => ipcRenderer.on('ym:discord:status', (event, payload) => callback(payload))
+  onDiscordStatus: (callback) => ipcRenderer.on('ym:discord:status', (event, payload) => callback(payload)),
+  listPlugins: () => ipcRenderer.invoke('ym:plugins:list'),
+  installPlugin: (payload) => ipcRenderer.invoke('ym:plugins:install', payload),
+  setPluginEnabled: (id, enabled) => ipcRenderer.invoke('ym:plugins:set-enabled', { id: id, enabled: enabled }),
+  removePlugin: (id) => ipcRenderer.invoke('ym:plugins:remove', { id: id }),
+  savePluginSettings: (id, settings) => ipcRenderer.invoke('ym:plugins:save-settings', { id: id, settings: settings }),
+  openPluginsFolder: () => ipcRenderer.invoke('ym:plugins:open-folder')
 });

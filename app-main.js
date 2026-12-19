@@ -11,6 +11,7 @@ const { Readable } = require('stream');
 try { app.setPath('userData', path.join(app.getPath('appData'), 'YandexMusicNeo')); } catch (error) {}
 
 const updateCore = require('./update-core');
+const { registerPluginHandlers } = require('./plugin-core');
 const UPDATE_REPO = 'xhasturx/YandexVibe';
 const UPDATE_BOOTSTRAP_VERSION = 1;
 let updateCheckPromise = null;
@@ -19,6 +20,7 @@ let pendingUpdate = null;
 let lastUpdateCheckAt = 0;
 let lastUpdateResult = null;
 let mainWindow = null;
+registerPluginHandlers({ app: app, ipcMain: ipcMain, shell: shell });
 
 function updateRoot() { return path.join(app.getPath('userData'), 'updates'); }
 function updatePointerPath() { return path.join(updateRoot(), 'current.json'); }
@@ -230,39 +232,59 @@ async function checkForUpdatesInternal() {
     publishedAt: release.published_at || null,
     notes: notes
   };
-  const manifestAsset = assets['update-manifest.json'];
-  if (!manifestAsset) {
-    pendingUpdate = null;
-    return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
-  }
-  let manifest;
+  const rawBase = 'https://raw.githubusercontent.com/' + UPDATE_REPO + '/' + tag + '/';
+  const manifestOptions = {
+    version: version,
+    bootstrapVersion: UPDATE_BOOTSTRAP_VERSION,
+    electronMajor: String(process.versions.electron || '').split('.')[0]
+  };
+  let manifest = null;
+  let downloadUrls = {};
   try {
-    const body = await httpsBuffer(manifestAsset.browser_download_url, {
+    const body = await httpsBuffer(rawBase + 'update-manifest.json', {
       maxBytes: 256 * 1024,
       timeout: 20000,
       headers: { 'User-Agent': 'YandexVibe/' + currentVersion }
     });
-    manifest = updateCore.validateManifest(JSON.parse(body.toString('utf8')), {
-      version: version,
-      bootstrapVersion: UPDATE_BOOTSTRAP_VERSION,
-      electronMajor: String(process.versions.electron || '').split('.')[0]
-    });
-  } catch (error) {
-    if (String(error && error.message || '').indexOf('полная версия') !== -1) {
+    manifest = updateCore.validateManifest(JSON.parse(body.toString('utf8')), manifestOptions);
+    manifest.files.forEach(function (entry) { downloadUrls[entry.path] = rawBase + entry.path; });
+  } catch (rawError) {
+    if (String(rawError && rawError.message || '').indexOf('полная версия') !== -1) {
       pendingUpdate = null;
       return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
     }
-    throw error;
+    const manifestAsset = assets['update-manifest.json'];
+    if (!manifestAsset) {
+      pendingUpdate = null;
+      return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
+    }
+    try {
+      const body = await httpsBuffer(manifestAsset.browser_download_url, {
+        maxBytes: 256 * 1024,
+        timeout: 20000,
+        headers: { 'User-Agent': 'YandexVibe/' + currentVersion }
+      });
+      manifest = updateCore.validateManifest(JSON.parse(body.toString('utf8')), manifestOptions);
+      manifest.files.forEach(function (entry) {
+        if (assets[entry.asset]) downloadUrls[entry.path] = assets[entry.asset].browser_download_url;
+      });
+    } catch (assetError) {
+      if (String(assetError && assetError.message || '').indexOf('полная версия') !== -1) {
+        pendingUpdate = null;
+        return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
+      }
+      throw assetError;
+    }
   }
   const hashes = currentUpdateHashes();
   const changed = manifest.files.filter(function (entry) { return hashes[entry.path] !== entry.sha256; });
   for (const entry of changed) {
-    if (!assets[entry.asset]) throw new Error('В релизе отсутствует файл ' + entry.asset);
+    if (!downloadUrls[entry.path]) throw new Error('Не найден файл обновления ' + entry.path);
   }
   pendingUpdate = {
     version: version,
     manifest: manifest,
-    assets: assets,
+    downloadUrls: downloadUrls,
     changed: changed,
     releaseUrl: releaseUrl,
     notes: notes,
@@ -328,7 +350,7 @@ async function installUpdateInternal() {
         message: 'Скачиваю ' + entry.path,
         file: entry.path
       });
-      await downloadUpdateFile(update.assets[entry.asset].browser_download_url, temporary, entry, function (received) {
+      await downloadUpdateFile(update.downloadUrls[entry.path], temporary, entry, function (received) {
         sendUpdateProgress({
           phase: 'download',
           percent: totalSize ? Math.min(90, Math.round(5 + (completedSize + received) * 85 / totalSize)) : 90,

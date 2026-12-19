@@ -46,7 +46,7 @@ if (!notes) throw new Error('Файл с описанием изменений �
 
 run('npm run check');
 const secretPattern = /ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|y0__[A-Za-z0-9_-]{20,}/;
-for (const file of ['app.js', 'main.js', 'app-main.js', 'update-core.js', 'preload.js', 'index.html', 'README.md', 'package.json', 'asr_align.py']) {
+for (const file of ['app.js', 'main.js', 'app-main.js', 'plugin-core.js', 'update-core.js', 'preload.js', 'index.html', 'README.md', 'package.json', 'asr_align.py']) {
   if (secretPattern.test(fs.readFileSync(file, 'utf8'))) throw new Error('Проверка нашла похожие на секреты строки в ' + file);
 }
 
@@ -82,7 +82,7 @@ const exePath = path.join('dist', exeName);
 if (!fs.existsSync(exePath)) throw new Error('Не найдена собранная версия ' + exePath);
 const hash = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
 fs.writeFileSync(path.join('dist', 'SHA256SUMS.txt'), hash + '  ' + exeName + '\n', 'utf8');
-const updateFiles = ['app-main.js', 'update-core.js', 'preload.js', 'index.html', 'styles.css', 'app.js', 'asr_align.py'];
+const updateFiles = ['app-main.js', 'plugin-core.js', 'update-core.js', 'preload.js', 'index.html', 'styles.css', 'app.js', 'asr_align.py'];
 const electronPackage = JSON.parse(fs.readFileSync(path.join('node_modules', 'electron', 'package.json'), 'utf8'));
 const updateManifest = {
   schemaVersion: 1,
@@ -93,7 +93,6 @@ const updateManifest = {
   files: updateFiles.map(function (file) {
     const content = fs.readFileSync(file);
     const asset = 'update-' + file;
-    fs.writeFileSync(path.join('dist', asset), content);
     return {
       path: file,
       asset: asset,
@@ -102,7 +101,7 @@ const updateManifest = {
     };
   })
 };
-fs.writeFileSync(path.join('dist', 'update-manifest.json'), JSON.stringify(updateManifest, null, 2) + '\n', 'utf8');
+fs.writeFileSync('update-manifest.json', JSON.stringify(updateManifest, null, 2) + '\n', 'utf8');
 const releaseNotes = [
   '# YandexVibe ' + next,
   '',
@@ -128,7 +127,6 @@ run('git commit -m "Release YandexVibe ' + next + '"');
 run('git tag -a ' + tag + ' -m "YandexVibe ' + next + '"');
 run('git push origin main');
 run('git push origin ' + tag);
-const updateAssets = ['dist/update-manifest.json'].concat(updateFiles.map(function (file) { return 'dist/update-' + file; }));
-run('gh release create ' + tag + ' "' + exePath + '" "dist/SHA256SUMS.txt" "' + updateAssets.join('" "') + '" --title "YandexVibe ' + next + '" --notes-file dist/release-notes.md');
+run('gh release create ' + tag + ' "' + exePath + '" "dist/SHA256SUMS.txt" --title "YandexVibe ' + next + '" --notes-file dist/release-notes.md');
 run('gh release view ' + tag + ' --json tagName,name,url');
 console.log('Релиз опубликован ' + tag);

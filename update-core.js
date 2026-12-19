@@ -1,5 +1,5 @@
 const UPDATE_FILES = [
-  'app-main.js',
+  'app-main.js', 'plugin-core.js',
   'update-core.js',
   'preload.js',
   'index.html',

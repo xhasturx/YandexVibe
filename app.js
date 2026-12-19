@@ -10,10 +10,14 @@ style.textContent = '.thumb.has-cover,.cover.has-cover{background-size:cover;bac
 document.head.appendChild(style);
 
 let queue = [];
+let homeTracks = [];
+let collectionTracks = [];
+let collectionReturnView = 'home';
+let searchSeq = 0;
 let likedTracks = [];
 let userPlaylists = [];
 let likedIds = new Set();
-let current = 0;
+let current = -1;
 let playing = false;
 let uid = null;
 let account = null;
@@ -235,6 +239,7 @@ function renderList(container, list, emptyText) {
     const row = document.createElement('div');
     row.className = 'track';
     row.dataset.title = track.title;
+    row.dataset.trackId = String(track.id);
     if (track === queue[current]) row.classList.add('playing');
     const action = document.createElement('button');
     action.type = 'button';
@@ -297,7 +302,7 @@ function renderList(container, list, emptyText) {
   });
 }
 function renderMain() {
-  renderList(trackList, queue, 'Треки появятся после загрузки из Яндекс Музыки.');
+  renderList(trackList, queue.length ? queue : homeTracks, 'Треки появятся после загрузки из Яндекс Музыки.');
   renderList(favoritesList, likedTracks, 'В разделе «Мне нравится» пока нет треков.');
 }
 function makeCard(data) {
@@ -346,7 +351,7 @@ function playlistCard(playlist) {
     cover: playlistCover(playlist),
     icon: ICONS.list,
     aria: 'Открыть плейлист. ' + (playlist.title || 'Плейлист'),
-    onClick: function () { loadPlaylist(ownerUid, playlist.kind, playlist.title); }
+    onClick: function () { loadPlaylist(ownerUid, playlist.kind, playlist.title, playlistCover(playlist), playlist.description || ''); }
   };
 }
 function albumCard(album) {
@@ -358,32 +363,135 @@ function albumCard(album) {
     cover: coverUrl(album.coverUri || album.ogImage),
     icon: ICONS.music,
     aria: 'Открыть альбом. ' + (album.title || 'Альбом'),
-    onClick: function () { loadAlbum(album.id, album.title); }
+    onClick: function () { loadAlbum(album.id, album.title, coverUrl(album.coverUri || album.ogImage), artists); }
   };
 }
+function artistCard(artist) {
+  const cover = coverUrl(artist.cover && artist.cover.uri || artist.ogImage);
+  const trackCount = artist.counts && artist.counts.tracks ? ' · ' + artist.counts.tracks + ' треков' : '';
+  return {
+    key: 'artist-' + (artist.id || artist.name),
+    title: artist.name || 'Артист',
+    subtitle: 'Артист' + trackCount,
+    cover: cover,
+    icon: ICONS.music,
+    aria: 'Открыть артиста. ' + (artist.name || 'Артист'),
+    onClick: function () { openArtist({ id: artist.id || null, name: artist.name, cover: cover }); }
+  };
+}
+function renderSearchResults(found) {
+  searchResults.innerHTML = '';
+  let hasResults = false;
+  function section(title) {
+    const wrap = document.createElement('section');
+    wrap.className = 'search-section';
+    const head = document.createElement('div');
+    head.className = 'section-head search-section-head';
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    head.appendChild(heading);
+    wrap.appendChild(head);
+    searchResults.appendChild(wrap);
+    hasResults = true;
+    return wrap;
+  }
+  if (found.artists.length) {
+    const wrap = section('Артисты');
+    const cards = document.createElement('div');
+    cards.className = 'cards';
+    found.artists.forEach(function (artist) { cards.appendChild(makeCard(artistCard(artist))); });
+    wrap.appendChild(cards);
+  }
+  if (found.playlists.length) {
+    const wrap = section('Плейлисты');
+    const cards = document.createElement('div');
+    cards.className = 'cards';
+    renderCards(cards, found.playlists.map(playlistCard), 'Плейлисты не нашлись.');
+    wrap.appendChild(cards);
+  }
+  if (found.albums.length) {
+    const wrap = section('Альбомы');
+    const cards = document.createElement('div');
+    cards.className = 'cards';
+    renderCards(cards, found.albums.map(albumCard), 'Альбомы не нашлись.');
+    wrap.appendChild(cards);
+  }
+  if (found.tracks.length) {
+    const wrap = section('Треки');
+    const list = document.createElement('div');
+    list.className = 'tracks';
+    renderList(list, found.tracks, 'Треки не нашлись.');
+    wrap.appendChild(list);
+  }
+  if (!hasResults) renderEmpty(searchResults, 'Ничего не нашлось в Яндекс Музыке. Попробуйте другой запрос.');
+}
+function showWaitingPlayer() {
+  unloadAudio();
+  trackLoading = false;
+  setPlaying(false);
+  document.getElementById('nowTitle').textContent = 'Жду трек ...';
+  document.getElementById('nowArtist').textContent = 'Выберите трек';
+  paintCover(document.getElementById('nowCover'), null);
+  progress.max = 1;
+  progress.value = 0;
+  paintRange(progress);
+  elapsed.textContent = '0:00';
+  durationEl.textContent = '0:00';
+  document.querySelectorAll('.track.playing').forEach(function (row) { row.classList.remove('playing'); });
+  if (typeof syncNowLike === 'function') syncNowLike();
+}
+function openCollection(options) {
+  const active = document.querySelector('.view.active');
+  if (active && active.id !== 'collection') collectionReturnView = active.id;
+  collectionTracks = (options.tracks || []).filter(Boolean);
+  document.getElementById('collectionBadge').textContent = options.badge || 'Подборка';
+  document.getElementById('collectionName').textContent = options.title || 'Подборка';
+  document.getElementById('collectionMeta').textContent = options.meta || (collectionTracks.length + ' треков · Выберите трек');
+  paintCover(document.getElementById('collectionCover'), { title: options.title || 'Я', cover: options.cover || '' });
+  renderList(document.getElementById('collectionTrackList'), collectionTracks, 'В этой подборке нет доступных треков.');
+  showView('collection');
+}
+document.getElementById('collectionBack').addEventListener('click', function () { showView(collectionReturnView || 'home'); });
+document.getElementById('collectionPlayAll').addEventListener('click', function () {
+  if (!collectionTracks.length) return;
+  waveActive = false;
+  queue = collectionTracks.slice();
+  loadTrack(0, true);
+});
 function setQueue(tracks, title, autoplay, isWave) {
   waveActive = Boolean(isWave);
   queue = tracks.filter(Boolean);
-  current = 0;
+  current = autoplay && queue.length ? 0 : -1;
   if (title) document.getElementById('homeTracksTitle').textContent = title;
   renderMain();
   showView('home');
-  if (queue.length) loadTrack(0, Boolean(autoplay));
-  else renderEmpty(trackList, 'В этой подборке нет доступных треков.');
+  if (queue.length && autoplay) loadTrack(0, true);
+  else if (queue.length) showWaitingPlayer();
+  else {
+    showWaitingPlayer();
+    renderEmpty(trackList, 'В этой подборке нет доступных треков.');
+  }
 }
-async function loadPlaylist(ownerUid, kind, title) {
+async function loadPlaylist(ownerUid, kind, title, cover, description) {
   if (!isReal()) return openModal();
   try {
     accountStatus.textContent = 'загружаю плейлист';
     const playlist = await api('/users/' + ownerUid + '/playlists/' + kind);
     const tracks = (playlist.tracks || []).map(function (item) { return trackFromApi(item.track || item); }).filter(Boolean);
-    setQueue(tracks, title || playlist.title || 'Треки плейлиста', true);
+    const meta = tracks.length + ' треков' + (description || playlist.description ? ' · ' + (description || playlist.description) : ' · Выберите трек');
+    openCollection({
+      badge: 'Плейлист',
+      title: title || playlist.title || 'Плейлист',
+      meta: meta,
+      cover: cover || playlistCover(playlist),
+      tracks: tracks
+    });
     accountStatus.textContent = 'подключено';
   } catch (error) {
     accountStatus.textContent = 'не удалось открыть плейлист';
   }
 }
-async function loadAlbum(albumId, title) {
+async function loadAlbum(albumId, title, cover, subtitle) {
   if (!isReal()) return openModal();
   try {
     accountStatus.textContent = 'загружаю альбом';
@@ -391,7 +499,14 @@ async function loadAlbum(albumId, title) {
     let rawTracks = [];
     if (Array.isArray(album.volumes)) album.volumes.forEach(function (volume) { rawTracks = rawTracks.concat(volume); });
     if (!rawTracks.length && Array.isArray(album.tracks)) rawTracks = album.tracks;
-    setQueue(rawTracks.map(trackFromApi).filter(Boolean), title || album.title || 'Треки альбома', true);
+    const tracks = rawTracks.map(trackFromApi).filter(Boolean);
+    openCollection({
+      badge: 'Альбом',
+      title: title || album.title || 'Альбом',
+      meta: tracks.length + ' треков' + (subtitle ? ' · ' + subtitle : ' · Выберите трек'),
+      cover: cover || coverUrl(album.coverUri || album.ogImage),
+      tracks: tracks
+    });
     accountStatus.textContent = 'подключено';
   } catch (error) {
     accountStatus.textContent = 'не удалось открыть альбом';
@@ -872,8 +987,8 @@ async function loadTrack(index, autoplay) {
   paintRange(progress);
   elapsed.textContent = '0:00';
   durationEl.textContent = formatTime(track.duration);
-  Array.from(trackList.children).forEach(function (child, childIndex) {
-    if (child.classList) child.classList.toggle('playing', childIndex === current);
+  document.querySelectorAll('.track[data-track-id]').forEach(function (row) {
+    row.classList.toggle('playing', row.dataset.trackId === String(track.id));
   });
   if (typeof syncNowLike === 'function') syncNowLike();
   if (!karaokeOverlay.hidden) loadLyrics(track);
@@ -960,7 +1075,7 @@ playBtn.addEventListener('click', function () {
   if (!queue.length || trackLoading) return;
   if (playing) pausePlayback();
   else if (audio.src && queue[current] && loadedAudioTrackId === String(queue[current].id)) { ensureAudioGraph(); audio.play(); }
-  else loadTrack(current, true);
+  else loadTrack(current >= 0 ? current : 0, true);
 });
 
 document.getElementById('nextBtn').addEventListener('click', function () { nextTrack(true); });
@@ -1023,18 +1138,33 @@ async function loadWaveLegacy() {
 document.querySelectorAll('.wave-play').forEach(function (btn) { btn.addEventListener('click', loadWave); });
 async function runSearch() {
   const query = searchInput.value.trim();
+  const seq = ++searchSeq;
   if (!isReal()) return openModal();
   if (!query) {
-    renderList(searchResults, queue, 'Введите запрос, чтобы найти треки в Яндекс Музыке.');
+    renderEmpty(searchResults, 'Введите запрос, чтобы найти треки, артистов, плейлисты и альбомы.');
     return;
   }
   renderEmpty(searchResults, 'Ищу в Яндекс Музыке…');
+  const types = [['tracks', 'track'], ['artists', 'artist'], ['playlists', 'playlist'], ['albums', 'album']];
   try {
-    const result = await api('/search?text=' + encodeURIComponent(query) + '&type=track&page=0');
-    const found = result && result.tracks && result.tracks.results ? result.tracks.results.map(trackFromApi).filter(Boolean) : [];
-    renderList(searchResults, found, 'Ничего не нашлось в Яндекс Музыке. Попробуйте другой запрос.');
+    const settled = await Promise.allSettled(types.map(function (item) {
+      return api('/search?text=' + encodeURIComponent(query) + '&type=' + item[1] + '&page=0');
+    }));
+    if (seq !== searchSeq || query !== searchInput.value.trim()) return;
+    if (settled.every(function (result) { return result.status === 'rejected'; })) throw new Error('search unavailable');
+    function bucket(index, key) {
+      const data = settled[index].status === 'fulfilled' ? settled[index].value : null;
+      const section = data && data[key];
+      return section && Array.isArray(section.results) ? section.results : [];
+    }
+    renderSearchResults({
+      tracks: bucket(0, 'tracks').map(function (item) { return trackFromApi(item.track || item); }).filter(Boolean),
+      artists: bucket(1, 'artists').map(function (item) { return item.artist || item; }).filter(function (artist) { return artist && artist.name; }).slice(0, 8),
+      playlists: bucket(2, 'playlists').map(function (item) { return item.playlist || item; }).filter(function (playlist) { return playlist && playlist.kind !== undefined; }).slice(0, 8),
+      albums: bucket(3, 'albums').map(function (item) { return item.album || item; }).filter(function (album) { return album && album.id; }).slice(0, 8)
+    });
   } catch (error) {
-    renderEmpty(searchResults, 'Поиск временно недоступен. Проверьте подключение и попробуйте ещё раз.');
+    if (seq === searchSeq) renderEmpty(searchResults, 'Поиск временно недоступен. Проверьте подключение и попробуйте ещё раз.');
   }
 }
 searchInput.addEventListener('input', function () {
@@ -1154,14 +1284,21 @@ async function loadHomeData() {
   const cards = dedupeCards(landing.cards.concat(userPlaylists.map(playlistCard))).slice(0, 8);
   renderCards(homeCards, cards, 'Подборки Яндекс Музыки временно недоступны.');
   renderLibrary(likedCount);
-  if (chartTracks.length) setQueue(chartTracks, 'Чарт Яндекс Музыки', false);
-  else if (landing.tracks.length) setQueue(landing.tracks, 'Треки из Яндекс Музыки', false);
-  else if (likedTracks.length) setQueue(likedTracks, 'Любимые треки', false);
-  else {
-    queue = [];
-    renderMain();
+  if (chartTracks.length) {
+    homeTracks = chartTracks;
+    document.getElementById('homeTracksTitle').textContent = 'Чарт Яндекс Музыки';
+  } else if (landing.tracks.length) {
+    homeTracks = landing.tracks;
+    document.getElementById('homeTracksTitle').textContent = 'Треки из Яндекс Музыки';
+  } else if (likedTracks.length) {
+    homeTracks = likedTracks;
+    document.getElementById('homeTracksTitle').textContent = 'Любимые треки';
+  } else {
+    homeTracks = [];
   }
-  renderList(searchResults, queue, 'Введите запрос, чтобы найти треки в Яндекс Музыке.');
+  if (!queue.length || current < 0) showWaitingPlayer();
+  renderMain();
+  renderEmpty(searchResults, 'Введите запрос, чтобы найти треки, артистов, плейлисты и альбомы.');
 }
 
 function parseLyrics(raw, track) {
@@ -1467,9 +1604,9 @@ document.getElementById('karaokeClose').addEventListener('click', closeLyrics);
 document.getElementById('lyricsClose').addEventListener('click', closeLyrics);
 lyricsPanel.addEventListener('click', function (event) { if (event.target === lyricsPanel) closeLyrics(); });
 function setProfile(name, status, avatarText) {
-  document.getElementById('profileName').textContent = name;
+  document.getElementById('profileName').textContent = 'Вайбик';
   accountStatus.textContent = status;
-  document.getElementById('profileAvatar').textContent = avatarText;
+  const profileAvatar = document.getElementById('profileAvatar'); profileAvatar.dataset.initial = avatarText; profileAvatar.setAttribute('aria-label', 'Вайбик');
 }
 function setAuthRequired(required, message) {
   authRequired = required;
@@ -1531,18 +1668,8 @@ function clearContent() {
   likedTracks = [];
   userPlaylists = [];
   likedIds = new Set();
-  current = 0;
-  audio.pause();
-  audio.removeAttribute('src');
-  setPlaying(false);
-  document.getElementById('nowTitle').textContent = 'Войдите в аккаунт';
-  document.getElementById('nowArtist').textContent = 'Яндекс ID';
-  paintCover(document.getElementById('nowCover'), null);
-  progress.max = 1;
-  progress.value = 0;
-  paintRange(progress);
-  elapsed.textContent = '0:00';
-  durationEl.textContent = '0:00';
+  current = -1;
+  showWaitingPlayer();
   renderEmpty(homeCards, 'Войдите через Яндекс ID, чтобы загрузить подборки.');
   renderEmpty(libraryCards, 'Войдите через Яндекс ID, чтобы загрузить библиотеку.');
   renderEmpty(playlistCards, 'Войдите через Яндекс ID, чтобы загрузить плейлисты.');
@@ -2104,7 +2231,10 @@ async function openArtist(artist) {
 }
 document.getElementById('artistBack').addEventListener('click', function () { showView('home'); requestAnimationFrame(updateNavIndicator); });
 document.getElementById('artistPlayAll').addEventListener('click', function () {
-  if (artistTracks.length) setQueue(artistTracks, document.getElementById('artistName').textContent, true);
+  if (!artistTracks.length) return;
+  waveActive = false;
+  queue = artistTracks.slice();
+  loadTrack(0, true);
 });
 document.getElementById('nowArtist').addEventListener('click', function () { openArtist(firstArtist(queue[current])); });
 document.getElementById('karaokeArtist').addEventListener('click', function () {
@@ -2552,6 +2682,7 @@ async function loadWaveByTrack(track) {
 
 async function nextTrack(autoplay, reason) {
   if (!queue.length) return;
+  if (current < 0) { loadTrack(0, autoplay !== false); return; }
   if (waveActive) {
     const previousTrack = queue[current];
     if (previousTrack && waveStartedTrackId === waveTrackKey(previousTrack)) {
@@ -3637,5 +3768,933 @@ audio.addEventListener('playing', function () {
   scan();
   var karaokeRoot = document.querySelector('.karaoke');
   if (karaokeRoot) new MutationObserver(queueScan).observe(karaokeRoot, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'data-mode'] });
+})();
+
+/* profile-island-js */
+(function () {
+  const profile = document.querySelector('.profile');
+  const avatar = document.getElementById('profileAvatar');
+  const nameEl = document.getElementById('profileName');
+  const statusEl = document.getElementById('accountStatus');
+  if (!profile || !avatar || !nameEl || !statusEl) return;
+  const textWrap = profile.querySelector('div');
+  if (textWrap) textWrap.classList.add('profile-text');
+  avatar.dataset.initial = (avatar.textContent || '').trim();
+  avatar.innerHTML = '<span class=profile-wave></span><span class=profile-wave></span><span class=profile-wave></span><span class=profile-eyes aria-hidden=true><i class="profile-brow brow-left"></i><i class="profile-brow brow-right"></i><i class="profile-eye eye-left"></i><i class="profile-eye eye-right"></i><i class=profile-mouth></i></span><span class=siri-orb aria-hidden=true><i></i></span>';
+  const panel = document.createElement('div');
+  panel.className = 'siri-panel';
+  panel.setAttribute('aria-hidden', 'true');
+  panel.innerHTML = '<div class=siri-panel-head><span class=siri-mini-orb><i></i></span><strong>Siri</strong></div><div class=siri-field><div class=siri-field-text><strong class=siri-panel-name></strong><small class=siri-panel-status></small></div><span class=siri-send aria-hidden=true>↑</span></div>';
+  profile.appendChild(panel);
+  const panelName = panel.querySelector('.siri-panel-name');
+  const panelStatus = panel.querySelector('.siri-panel-status');
+  profile.dataset.emotion = 'calm'; profile.dataset.characterName = 'Вайбик'; profile.title = 'Вайбик';
+  profile.setAttribute('role', 'button');
+  profile.setAttribute('tabindex', '0');
+  let happyUntil = 0;
+  let bassSmooth = 0;
+  let lastPaint = 0;
+  function isApple() { return document.body.dataset.theme === 'apple'; }
+  function updatePanel() {
+    panelName.textContent = 'Siri';
+    panelStatus.textContent = statusEl.textContent;
+    profile.setAttribute('aria-label', nameEl.textContent + '. ' + statusEl.textContent);
+  }
+  function closeSiri() {
+    profile.classList.remove('siri-open');
+    profile.setAttribute('aria-expanded', 'false');
+    panel.setAttribute('aria-hidden', 'true');
+  }
+  function toggleSiri() {
+    updatePanel();
+    const open = !profile.classList.contains('siri-open');
+    profile.classList.toggle('siri-open', open);
+    profile.setAttribute('aria-expanded', open ? 'true' : 'false');
+    panel.setAttribute('aria-hidden', open ? 'false' : 'true');
+  }
+  function blink() {
+    profile.classList.add('is-blinking');
+    setTimeout(function () { profile.classList.remove('is-blinking'); }, 145);
+  }
+  function scheduleBlink() {
+    setTimeout(function () {
+      blink();
+      if (Math.random() < 0.22) setTimeout(blink, 285);
+      scheduleBlink();
+    }, 2300 + Math.random() * 2800);
+  }
+  updatePanel();
+  scheduleBlink();
+  new MutationObserver(function () {
+    updatePanel();
+    profile.classList.remove('is-updated');
+    void profile.offsetWidth;
+    profile.classList.add('is-updated');
+    setTimeout(function () { profile.classList.remove('is-updated'); }, 950);
+  }).observe(nameEl, { childList: true, characterData: true, subtree: true });
+  new MutationObserver(function () {
+    updatePanel();
+    profile.classList.remove('is-updated');
+    void profile.offsetWidth;
+    profile.classList.add('is-updated');
+    setTimeout(function () { profile.classList.remove('is-updated'); }, 950);
+  }).observe(statusEl, { childList: true, characterData: true, subtree: true });
+  new MutationObserver(function () { if (!isApple()) closeSiri(); }).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+  profile.addEventListener('click', function (event) {
+    if (event.target.closest('.siri-panel')) return;
+    if (isApple()) { toggleSiri(); return; }
+    happyUntil = Date.now() + 1100;
+    blink();
+    profile.classList.add('wave-burst');
+    setTimeout(function () { profile.classList.remove('wave-burst'); }, 760);
+  });
+  profile.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    profile.click();
+  });
+  document.addEventListener('click', function (event) { if (!profile.contains(event.target)) closeSiri(); });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeSiri(); });
+  const main = document.querySelector('main');
+  if (main) main.addEventListener('scroll', closeSiri, { passive: true });
+  window.addEventListener('wheel', closeSiri, { passive: true });
+  window.addEventListener('touchmove', closeSiri, { passive: true });
+  window.addEventListener('blur', closeSiri);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) closeSiri(); });
+  function readBass() {
+    if (!playing || audio.paused || audio.ended || !eqAnalyser || !eqFreqData) return 0;
+    eqAnalyser.getByteFrequencyData(eqFreqData);
+    let sum = 0;
+    const from = 1;
+    const to = Math.min(7, eqFreqData.length);
+    for (let i = from; i < to; i++) sum += eqFreqData[i];
+    const average = sum / Math.max(1, (to - from) * 255);
+    return Math.min(1, Math.pow(average * 1.45, 1.2));
+  }
+  function tick(now) {
+    requestAnimationFrame(tick);
+    if (document.hidden || now - lastPaint < 48) return;
+    lastPaint = now;
+    const target = readBass();
+    bassSmooth += (target - bassSmooth) * (target > bassSmooth ? 0.42 : 0.12);
+    profile.style.setProperty('--profile-bass', bassSmooth.toFixed(3));
+    avatar.style.setProperty('--pupil-x', (Math.sin(now / 850) * 1.4 + bassSmooth * 0.8).toFixed(2) + 'px');
+    avatar.style.setProperty('--pupil-y', (Math.cos(now / 1050) * 0.9 - bassSmooth * 1.1).toFixed(2) + 'px');
+    let emotion = 'calm';
+    if (Date.now() < happyUntil) emotion = 'happy';
+    else if (!playing || audio.paused) emotion = 'sleepy';
+    else if (bassSmooth > 0.46) emotion = 'excited';
+    else if (bassSmooth > 0.2) emotion = 'happy';
+    if (profile.dataset.emotion !== emotion) profile.dataset.emotion = emotion;
+  }
+  requestAnimationFrame(tick);
+})();
+
+/* profile-island-physics-js */
+(function () {
+  const profile = document.querySelector('.profile');
+  const main = document.querySelector('main');
+  if (!profile) return;
+  profile.classList.add('profile-physics');
+  let x = 0;
+  let y = 0;
+  let vx = 0;
+  let vy = 0;
+  let homeLeft = 0;
+  let homeTop = 0;
+  let width = 0;
+  let height = 0;
+  let dragging = false;
+  let flying = false;
+  let springing = false;
+  let moved = false;
+  let suppressClick = false;
+  let pointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let startOffsetX = 0;
+  let startOffsetY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let lastTime = 0;
+  let pointerVx = 0;
+  let pointerVy = 0;
+  let squash = 0;
+  let lastFloatX = 0;
+  let lastFloatY = 0;
+  let lastFrame = performance.now();
+  function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
+  function isApple() { return document.body.dataset.theme === 'apple'; }
+  try {
+    const saved = JSON.parse(localStorage.getItem('profileIslandPosition') || 'null');
+    if (saved && isFinite(saved.x) && isFinite(saved.y)) { x = saved.x; y = saved.y; }
+  } catch (error) {}
+  function measureHome() {
+    const rect = profile.getBoundingClientRect();
+    homeLeft = rect.left - x - lastFloatX;
+    homeTop = rect.top - y - lastFloatY;
+    width = profile.offsetWidth || rect.width;
+    height = profile.offsetHeight || rect.height;
+  }
+  function bounds() {
+    const clip = main ? main.getBoundingClientRect() : { left: 0, right: window.innerWidth };
+    const minX = clip.left + 12 - homeLeft;
+    const minY = 12 - homeTop;
+    return {
+      minX: minX,
+      maxX: Math.max(minX, clip.right - 12 - homeLeft - width),
+      minY: minY,
+      maxY: Math.max(minY, window.innerHeight - 12 - homeTop - height)
+    };
+  }
+  function clampPosition() {
+    const b = bounds();
+    x = clamp(x, b.minX, b.maxX);
+    y = clamp(y, b.minY, b.maxY);
+  }
+  function savePosition() {
+    try { localStorage.setItem('profileIslandPosition', JSON.stringify({ x: Math.round(x), y: Math.round(y) })); } catch (error) {}
+  }
+  if (!isApple()) {
+    profile.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+    measureHome();
+    clampPosition();
+  }
+  function endDrag(event, cancelled) {
+    if (!dragging || event.pointerId !== pointerId) return;
+    dragging = false;
+    pointerId = null;
+    profile.classList.remove('is-dragging'); profile.classList.remove('is-panicking');
+    if (!moved) return;
+    suppressClick = true;
+    setTimeout(function () { suppressClick = false; }, 350);
+    if (cancelled) { savePosition(); return; }
+    if (performance.now() - lastTime > 90) { pointerVx = 0; pointerVy = 0; }
+    vx = clamp(pointerVx, -36, 36);
+    vy = clamp(pointerVy, -36, 36);
+    flying = Math.hypot(vx, vy) > 0.9;
+    springing = false;
+    if (!flying) savePosition();
+  }
+  profile.addEventListener('pointerdown', function (event) {
+    if (isApple() || event.button !== 0 || event.isPrimary === false) return;
+    if (event.target.closest && event.target.closest('.siri-panel')) return;
+    measureHome();
+    dragging = true;
+    flying = false;
+    springing = false;
+    moved = false;
+    pointerId = event.pointerId;
+    startX = lastX = event.clientX;
+    startY = lastY = event.clientY;
+    startOffsetX = x;
+    startOffsetY = y;
+    lastTime = performance.now();
+    pointerVx = 0;
+    pointerVy = 0;
+    profile.classList.add('is-dragging');
+    try { profile.setPointerCapture(pointerId); } catch (error) {}
+  });
+  profile.addEventListener('pointermove', function (event) {
+    if (!dragging || event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (Math.hypot(dx, dy) > 5) moved = true;
+    if (!moved) return;
+    profile.classList.add('is-panicking');
+    event.preventDefault();
+    x = startOffsetX + dx;
+    y = startOffsetY + dy;
+    clampPosition();
+    const now = performance.now();
+    const dt = Math.max(1, now - lastTime);
+    const instantVx = (event.clientX - lastX) / dt * 16.667;
+    const instantVy = (event.clientY - lastY) / dt * 16.667;
+    pointerVx = pointerVx * 0.62 + instantVx * 0.38;
+    pointerVy = pointerVy * 0.62 + instantVy * 0.38;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    lastTime = now;
+  });
+  profile.addEventListener('pointerup', function (event) { endDrag(event, false); });
+  profile.addEventListener('pointercancel', function (event) { endDrag(event, true); });
+  document.addEventListener('click', function (event) {
+    if (!suppressClick || !profile.contains(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressClick = false;
+  }, true);
+  profile.addEventListener('dblclick', function () {
+    if (isApple()) return;
+    dragging = false;
+    flying = false;
+    springing = true;
+    vx = 0;
+    vy = 0;
+    profile.classList.remove('is-dragging'); profile.classList.remove('is-panicking');
+  });
+  window.addEventListener('resize', function () {
+    if (isApple()) return;
+    measureHome();
+    clampPosition();
+    savePosition();
+  });
+  new MutationObserver(function () {
+    if (isApple()) {
+      dragging = false;
+      flying = false;
+      springing = false;
+      profile.classList.remove('is-dragging'); profile.classList.remove('is-panicking');
+      profile.style.transform = '';
+    } else {
+      profile.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
+      requestAnimationFrame(function () { measureHome(); clampPosition(); });
+    }
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+  function tick(now) {
+    requestAnimationFrame(tick);
+    const dt = clamp((now - lastFrame) / 16.667, 0.25, 2.5);
+    lastFrame = now;
+    if (isApple()) return;
+    width = profile.offsetWidth || width;
+    height = profile.offsetHeight || height;
+    if (flying) {
+      x += vx * dt;
+      y += vy * dt;
+      const friction = Math.pow(0.94, dt);
+      vx *= friction;
+      vy *= friction;
+      const b = bounds();
+      if (x < b.minX) { x = b.minX; squash = Math.min(1, Math.abs(vx) / 16); vx = Math.abs(vx) * 0.72; }
+      else if (x > b.maxX) { x = b.maxX; squash = Math.min(1, Math.abs(vx) / 16); vx = -Math.abs(vx) * 0.72; }
+      if (y < b.minY) { y = b.minY; squash = Math.min(1, Math.abs(vy) / 16); vy = Math.abs(vy) * 0.72; }
+      else if (y > b.maxY) { y = b.maxY; squash = Math.min(1, Math.abs(vy) / 16); vy = -Math.abs(vy) * 0.72; }
+      if (Math.hypot(vx, vy) < 0.28) { flying = false; vx = 0; vy = 0; savePosition(); }
+    }
+    if (springing) {
+      vx = (vx + (0 - x) * 0.045 * dt) * Math.pow(0.82, dt);
+      vy = (vy + (0 - y) * 0.045 * dt) * Math.pow(0.82, dt);
+      x += vx * dt;
+      y += vy * dt;
+      if (Math.abs(x) < 0.4 && Math.abs(y) < 0.4 && Math.abs(vx) < 0.25 && Math.abs(vy) < 0.25) {
+        x = 0; y = 0; vx = 0; vy = 0; springing = false; savePosition();
+      }
+    }
+    squash *= Math.pow(0.86, dt);
+    lastFloatX = dragging ? 0 : Math.sin(now / 900) * 2.2;
+    lastFloatY = dragging ? 0 : Math.sin(now / 720 + 1) * 3;
+    const speed = dragging ? Math.hypot(pointerVx, pointerVy) : Math.hypot(vx, vy);
+    const tilt = clamp((dragging ? pointerVx : vx) * 0.28, -7, 7) + (dragging ? 0 : Math.sin(now / 1100) * 0.35);
+    const stretch = Math.min(0.11, speed * 0.0035 + squash * 0.06);
+    profile.style.transform = 'translate3d(' + (x + lastFloatX).toFixed(2) + 'px,' + (y + lastFloatY).toFixed(2) + 'px,0) rotate(' + tilt.toFixed(2) + 'deg) scale(' + (1 + stretch).toFixed(3) + ',' + (1 - stretch * 0.72).toFixed(3) + ')';
+  }
+  requestAnimationFrame(tick);
+})();
+
+/* volume-persistence */
+(function () {
+  const input = document.getElementById('volume');
+  if (!input) return;
+  const storageKey = 'yandexVibeVolume';
+  function saveVolume() {
+    try { localStorage.setItem(storageKey, String(input.value)); } catch (error) {}
+  }
+  function restoreVolume() {
+    let raw = null;
+    try { raw = localStorage.getItem(storageKey); } catch (error) {}
+    if (raw === null) return;
+    const saved = Number(raw);
+    if (!Number.isFinite(saved)) return;
+    const value = Math.min(100, Math.max(0, Math.round(saved)));
+    input.value = String(value);
+    input.style.setProperty('--fill', value + '%');
+    currentVolume = value / 100;
+    applyVolume();
+  }
+  restoreVolume();
+  input.addEventListener('input', saveVolume);
+  input.addEventListener('change', saveVolume);
+  window.addEventListener('beforeunload', saveVolume);
+  if (typeof audio !== 'undefined' && audio && audio.addEventListener) audio.addEventListener('play', restoreVolume);
+})();
+
+/* plugin-system-js */
+(function () {
+  const modal = document.querySelector('.settings-modal');
+  if (!modal || !window.desktopAPI || !window.desktopAPI.listPlugins) return;
+  const panel = document.createElement('section');
+  panel.className = 'plugins-settings-panel';
+  panel.hidden = true;
+  panel.innerHTML = '<div class="plugins-head"><div><h3>Плагины</h3><p>Плагины пишутся на JavaScript и CSS. Архив ZIP или YVPLUGIN должен содержать plugin.json, главный файл index.js и при желании style.css, иконку и ресурсы.</p></div></div>' +
+    '<div class="plugin-dropzone" tabindex="0" role="button" aria-label="Установить плагин из архива"><strong>Перетащите архив плагина сюда</strong><span>или нажмите, чтобы выбрать ZIP или YVPLUGIN</span><small>Устанавливайте только плагины из источников, которым доверяете. JavaScript плагина может менять интерфейс и управлять плеером.</small></div>' +
+    '<input class="plugin-file-input" type="file" accept=".zip,.yvplugin,application/zip" multiple hidden>' +
+    '<div class="plugins-actions"><button type="button" class="ghost plugin-choose">Выбрать архив</button><button type="button" class="ghost plugin-open-folder">Папка плагинов</button><button type="button" class="ghost plugin-refresh">Обновить список</button></div>' +
+    '<p class="plugins-status" aria-live="polite"></p><div class="plugins-list"></div>';
+  const nav = document.createElement('nav');
+  nav.className = 'settings-sections-nav';
+  nav.setAttribute('aria-label', 'Разделы настроек');
+  nav.innerHTML = '<button type="button" class="active" data-settings-section="main">Основные</button><button type="button" data-settings-section="plugins">Плагины</button>';
+  modal.appendChild(panel);
+  modal.appendChild(nav);
+  const dropzone = panel.querySelector('.plugin-dropzone');
+  const fileInput = panel.querySelector('.plugin-file-input');
+  const listEl = panel.querySelector('.plugins-list');
+  const statusEl = panel.querySelector('.plugins-status');
+  let plugins = [];
+  const runtimes = new Map();
+  let lastTrackKey = '';
+  function setStatus(message, isError) {
+    statusEl.textContent = message || '';
+    statusEl.classList.toggle('is-error', Boolean(isError));
+  }
+  function selectSection(name) {
+    modal.classList.toggle('settings-tab-plugins', name === 'plugins');
+    panel.hidden = name !== 'plugins';
+    nav.querySelectorAll('button').forEach(function (button) { button.classList.toggle('active', button.dataset.settingsSection === name); });
+    modal.scrollTop = 0;
+    if (name === 'plugins') refreshPlugins(false);
+  }
+  nav.addEventListener('click', function (event) {
+    const button = event.target.closest('button[data-settings-section]');
+    if (button) selectSection(button.dataset.settingsSection);
+  });
+  function currentTrack() {
+    try { return queue && queue[current] ? queue[current] : null; } catch (error) { return null; }
+  }
+  function playerState() {
+    const track = currentTrack();
+    return {
+      track: track ? { id: track.id, title: track.title, artist: track.artist, album: track.album || '', duration: track.duration || audio.duration || 0, cover: track.cover || '' } : null,
+      playing: Boolean(playing && !audio.paused && !audio.ended),
+      currentTime: audio.currentTime || 0,
+      duration: audio.duration || (track && track.duration) || 0,
+      volume: currentVolume,
+      theme: document.body.dataset.theme || ''
+    };
+  }
+  function emit(name, payload) {
+    runtimes.forEach(function (runtime) {
+      const listeners = runtime.listeners[name];
+      if (!listeners) return;
+      Array.from(listeners).forEach(function (callback) {
+        try { callback(payload); } catch (error) { console.error('Plugin event error', runtime.plugin.id, name, error); }
+      });
+    });
+  }
+  audio.addEventListener('play', function () { emit('play', playerState()); });
+  audio.addEventListener('pause', function () { emit('pause', playerState()); });
+  audio.addEventListener('timeupdate', function () { emit('timeupdate', playerState()); });
+  audio.addEventListener('volumechange', function () { emit('volumechange', playerState()); });
+  new MutationObserver(function () { emit('themechange', playerState()); }).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+  setInterval(function () {
+    const track = currentTrack();
+    const key = track ? String(track.id || '') + '|' + String(track.title || '') + '|' + String(track.artist || '') : '';
+    if (key !== lastTrackKey) {
+      lastTrackKey = key;
+      if (key) emit('trackchange', playerState());
+    }
+  }, 500);
+  function unloadPlugin(id) {
+    const runtime = runtimes.get(id);
+    if (!runtime) return;
+    try {
+      if (typeof runtime.cleanup === 'function') runtime.cleanup();
+      else if (runtime.cleanup && typeof runtime.cleanup.deactivate === 'function') runtime.cleanup.deactivate();
+    } catch (error) { console.error('Plugin deactivate error', id, error); }
+    runtime.styles.forEach(function (style) { style.remove(); });
+    runtime.elements.forEach(function (element) { element.remove(); });
+    runtimes.delete(id);
+  }
+  function loadPlugin(plugin) {
+    unloadPlugin(plugin.id);
+    if (!plugin.enabled || plugin.error) return;
+    const runtime = { plugin: plugin, listeners: {}, styles: [], elements: [], cleanup: null };
+    runtimes.set(plugin.id, runtime);
+    const api = {
+      id: plugin.id,
+      manifest: { id: plugin.id, name: plugin.name, version: plugin.version, description: plugin.description, author: plugin.author, capabilities: plugin.capabilities || [] },
+      assets: plugin.assets || {},
+      document: document,
+      window: window,
+      asset: function (name) { return (plugin.assets || {})[name] || ''; },
+      addCSS: function (css) {
+        const style = document.createElement('style');
+        style.dataset.pluginId = plugin.id;
+        style.textContent = String(css || '');
+        document.head.appendChild(style);
+        runtime.styles.push(style);
+        return style;
+      },
+      mount: function (element, parent) {
+        element.dataset.pluginId = plugin.id;
+        (parent || document.body).appendChild(element);
+        runtime.elements.push(element);
+        return element;
+      },
+      on: function (name, callback) {
+        if (!runtime.listeners[name]) runtime.listeners[name] = new Set();
+        runtime.listeners[name].add(callback);
+        return function () { runtime.listeners[name].delete(callback); };
+      },
+      emit: function (name, payload) { emit(name, payload); },
+      settings: {
+        get: function (key) {
+          const settings = runtime.plugin.settings || {};
+          return key ? settings[key] : Object.assign({}, settings);
+        },
+        set: async function (partial) {
+          const merged = Object.assign({}, runtime.plugin.settings || {}, partial || {});
+          const saved = await window.desktopAPI.savePluginSettings(plugin.id, merged);
+          runtime.plugin.settings = saved.settings;
+          const stored = plugins.find(function (item) { return item.id === plugin.id; });
+          if (stored) stored.settings = saved.settings;
+          emit('settingschange', { pluginId: plugin.id, settings: Object.assign({}, saved.settings) });
+          return Object.assign({}, saved.settings);
+        }
+      },
+      storage: {
+        get: function (key) {
+          try { const raw = localStorage.getItem('yandexVibePlugin:' + plugin.id + ':' + key); return raw === null ? null : JSON.parse(raw); } catch (error) { return null; }
+        },
+        set: function (key, value) { try { localStorage.setItem('yandexVibePlugin:' + plugin.id + ':' + key, JSON.stringify(value)); } catch (error) {} },
+        remove: function (key) { try { localStorage.removeItem('yandexVibePlugin:' + plugin.id + ':' + key); } catch (error) {} }
+      },
+      player: {
+        getState: playerState,
+        play: function () { if (audio.paused) playBtn.click(); },
+        pause: function () { if (!audio.paused) playBtn.click(); },
+        toggle: function () { playBtn.click(); },
+        next: function () { nextTrack(true); },
+        previous: function () { if (queue.length) loadTrack(current - 1, true); },
+        seek: function (seconds) { if (Number.isFinite(Number(seconds))) audio.currentTime = Math.max(0, Number(seconds)); },
+        setVolume: function (value) {
+          const volume = Math.min(1, Math.max(0, Number(value) || 0));
+          const input = document.getElementById('volume');
+          if (input) { input.value = String(Math.round(volume * 100)); input.dispatchEvent(new Event('input', { bubbles: true })); }
+        }
+      },
+      ui: {
+        status: function (message) { if (accountStatus) accountStatus.textContent = String(message || ''); },
+        toast: function (message) {
+          const toast = document.createElement('div');
+          toast.className = 'plugin-toast';
+          toast.textContent = String(message || '');
+          api.mount(toast);
+          setTimeout(function () { toast.remove(); }, 3600);
+          return toast;
+        }
+      }
+    };
+    runtime.api = api;
+    if (plugin.css) api.addCSS(plugin.css);
+    if (!plugin.code) return;
+    try {
+      const moduleObject = { exports: {} };
+      const factory = new Function('api', 'plugin', 'module', 'exports', plugin.code + '\n;return module.exports;');
+      const exported = factory(api, { id: plugin.id, name: plugin.name, version: plugin.version, settings: Object.assign({}, plugin.settings || {}), assets: plugin.assets || {} }, moduleObject, moduleObject.exports);
+      let result = null;
+      if (typeof exported === 'function') result = exported(api);
+      else if (exported && typeof exported.activate === 'function') result = exported.activate(api);
+      if (result && typeof result.then === 'function') {
+        result.then(function (resolved) { runtime.cleanup = resolved || exported; }).catch(function (error) {
+          console.error('Plugin activate error', plugin.id, error);
+          setStatus('Плагин ' + plugin.name + ' сообщил об ошибке при запуске.', true);
+        });
+      } else runtime.cleanup = result || exported;
+      emit('ready', playerState());
+    } catch (error) {
+      console.error('Plugin load error', plugin.id, error);
+      setStatus('Не удалось запустить плагин ' + plugin.name + '.', true);
+    }
+  }
+  function renderPluginSettings(plugin, container) {
+    const schema = plugin.settingsSchema || [];
+    if (!schema.length) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'plugin-settings';
+    schema.forEach(function (definition) {
+      const row = document.createElement('label');
+      row.className = 'plugin-setting';
+      const text = document.createElement('span');
+      const title = document.createElement('strong');
+      title.textContent = definition.label;
+      text.appendChild(title);
+      if (definition.description) {
+        const description = document.createElement('small');
+        description.textContent = definition.description;
+        text.appendChild(description);
+      }
+      row.appendChild(text);
+      let input;
+      const value = plugin.settings ? plugin.settings[definition.key] : definition.default;
+      if (definition.type === 'select') {
+        input = document.createElement('select');
+        (definition.options || []).forEach(function (option) {
+          const element = document.createElement('option');
+          element.value = option.value;
+          element.textContent = option.label;
+          input.appendChild(element);
+        });
+        input.value = String(value);
+      } else {
+        input = document.createElement('input');
+        input.type = definition.type === 'boolean' ? 'checkbox' : definition.type;
+        if (definition.type === 'boolean') input.checked = Boolean(value);
+        else input.value = String(value);
+        if (definition.type === 'number' || definition.type === 'range') {
+          input.min = String(definition.min);
+          input.max = String(definition.max);
+          input.step = String(definition.step);
+        }
+      }
+      input.addEventListener('change', async function () {
+        const nextValue = definition.type === 'boolean' ? input.checked : (definition.type === 'number' || definition.type === 'range' ? Number(input.value) : input.value);
+        const merged = Object.assign({}, plugin.settings || {});
+        merged[definition.key] = nextValue;
+        try {
+          const saved = await window.desktopAPI.savePluginSettings(plugin.id, merged);
+          plugin.settings = saved.settings;
+          const runtime = runtimes.get(plugin.id);
+          if (runtime) runtime.plugin.settings = saved.settings;
+          emit('settingschange', { pluginId: plugin.id, settings: Object.assign({}, saved.settings) });
+          setStatus('Настройки плагина ' + plugin.name + ' сохранены.');
+        } catch (error) { setStatus('Не удалось сохранить настройки плагина.', true); }
+      });
+      row.appendChild(input);
+      wrap.appendChild(row);
+    });
+    container.appendChild(wrap);
+  }
+  function renderList() {
+    listEl.innerHTML = '';
+    if (!plugins.length) {
+      const empty = document.createElement('div');
+      empty.className = 'plugins-empty';
+      empty.textContent = 'Плагины пока не установлены.';
+      listEl.appendChild(empty);
+      return;
+    }
+    plugins.forEach(function (plugin) {
+      const card = document.createElement('article');
+      card.className = 'plugin-card';
+      const head = document.createElement('div');
+      head.className = 'plugin-card-head';
+      const icon = document.createElement('span');
+      icon.className = 'plugin-icon';
+      if (plugin.iconDataUrl) {
+        const image = document.createElement('img');
+        image.src = plugin.iconDataUrl;
+        image.alt = '';
+        icon.appendChild(image);
+      } else icon.textContent = (plugin.name || '?').slice(0, 1).toUpperCase();
+      const meta = document.createElement('div');
+      meta.className = 'plugin-meta';
+      const title = document.createElement('strong');
+      title.textContent = plugin.name;
+      const subtitle = document.createElement('small');
+      subtitle.textContent = [plugin.version ? 'версия ' + plugin.version : '', plugin.author].filter(Boolean).join(' · ');
+      meta.appendChild(title);
+      meta.appendChild(subtitle);
+      if (plugin.description) {
+        const description = document.createElement('p');
+        description.textContent = plugin.description;
+        meta.appendChild(description);
+      }
+      if (plugin.error) {
+        const error = document.createElement('p');
+        error.className = 'plugin-error';
+        error.textContent = plugin.error;
+        meta.appendChild(error);
+      }
+      const toggleLabel = document.createElement('label');
+      toggleLabel.className = 'plugin-toggle';
+      toggleLabel.title = plugin.enabled ? 'Выключить плагин' : 'Включить плагин';
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = Boolean(plugin.enabled);
+      toggle.disabled = Boolean(plugin.error);
+      toggle.addEventListener('change', async function () {
+        toggle.disabled = true;
+        try {
+          const updated = await window.desktopAPI.setPluginEnabled(plugin.id, toggle.checked);
+          plugins = plugins.map(function (item) { return item.id === plugin.id ? updated : item; });
+          loadPlugin(updated);
+          renderList();
+          setStatus(updated.enabled ? 'Плагин ' + updated.name + ' включён.' : 'Плагин ' + updated.name + ' выключен.');
+        } catch (error) {
+          toggle.checked = !toggle.checked;
+          toggle.disabled = false;
+          setStatus('Не удалось изменить состояние плагина.', true);
+        }
+      });
+      toggleLabel.appendChild(toggle);
+      head.appendChild(icon);
+      head.appendChild(meta);
+      head.appendChild(toggleLabel);
+      card.appendChild(head);
+      renderPluginSettings(plugin, card);
+      const actions = document.createElement('div');
+      actions.className = 'plugin-card-actions';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'ghost plugin-remove';
+      remove.textContent = 'Удалить';
+      remove.addEventListener('click', async function () {
+        if (!window.confirm('Удалить плагин ' + plugin.name + '?')) return;
+        try {
+          unloadPlugin(plugin.id);
+          await window.desktopAPI.removePlugin(plugin.id);
+          plugins = plugins.filter(function (item) { return item.id !== plugin.id; });
+          renderList();
+          setStatus('Плагин ' + plugin.name + ' удалён.');
+        } catch (error) { setStatus('Не удалось удалить плагин.', true); }
+      });
+      actions.appendChild(remove);
+      card.appendChild(actions);
+      listEl.appendChild(card);
+    });
+  }
+  async function refreshPlugins(loadAll) {
+    try {
+      plugins = await window.desktopAPI.listPlugins();
+      renderList();
+      if (loadAll) {
+        Array.from(runtimes.keys()).forEach(function (id) {
+          if (!plugins.some(function (plugin) { return plugin.id === id; })) unloadPlugin(id);
+        });
+        plugins.forEach(loadPlugin);
+      }
+      if (!statusEl.textContent) setStatus(plugins.length ? 'Установлено плагинов: ' + plugins.length + '.' : '');
+    } catch (error) { setStatus('Не удалось загрузить список плагинов.', true); }
+  }
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunkSize = 32768;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+  }
+  async function installFile(file) {
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.zip') && !lower.endsWith('.yvplugin')) throw new Error('Нужен архив ZIP или YVPLUGIN.');
+    if (file.size > 30 * 1024 * 1024) throw new Error('Архив плагина слишком большой.');
+    setStatus('Устанавливаю ' + file.name + '…');
+    const installed = await window.desktopAPI.installPlugin({ name: file.name, dataBase64: arrayBufferToBase64(await file.arrayBuffer()) });
+    plugins = await window.desktopAPI.listPlugins();
+    renderList();
+    const current = plugins.find(function (plugin) { return plugin.id === installed.id; }) || installed;
+    loadPlugin(current);
+    setStatus('Плагин ' + current.name + ' установлен и включён.');
+  }
+  async function installFiles(files) {
+    for (const file of Array.from(files || [])) {
+      try { await installFile(file); }
+      catch (error) { setStatus(error && error.message ? error.message : 'Не удалось установить плагин.', true); }
+    }
+  }
+  dropzone.addEventListener('click', function () { fileInput.click(); });
+  dropzone.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInput.click(); }
+  });
+  panel.querySelector('.plugin-choose').addEventListener('click', function () { fileInput.click(); });
+  fileInput.addEventListener('change', function () { installFiles(fileInput.files); fileInput.value = ''; });
+  ['dragenter', 'dragover'].forEach(function (name) {
+    dropzone.addEventListener(name, function (event) { event.preventDefault(); dropzone.classList.add('is-dragover'); });
+  });
+  ['dragleave', 'drop'].forEach(function (name) {
+    dropzone.addEventListener(name, function (event) { event.preventDefault(); dropzone.classList.remove('is-dragover'); });
+  });
+  dropzone.addEventListener('drop', function (event) { installFiles(event.dataTransfer.files); });
+  panel.querySelector('.plugin-open-folder').addEventListener('click', async function () {
+    try { await window.desktopAPI.openPluginsFolder(); }
+    catch (error) { setStatus('Не удалось открыть папку плагинов.', true); }
+  });
+  panel.querySelector('.plugin-refresh').addEventListener('click', function () { setStatus(''); refreshPlugins(true); });
+  refreshPlugins(true);
+})();
+
+/* lyrics-window-js */
+(function () {
+  const toggle = document.getElementById('lyricsWindowToggle');
+  if (!toggle) return;
+  const storageKey = 'yandexVibeLyricsWindow';
+  let enabled = false;
+  try { enabled = localStorage.getItem(storageKey) === 'true'; } catch (error) {}
+  toggle.checked = enabled;
+  const win = document.createElement('section');
+  win.className = 'lyrics-window';
+  win.hidden = true;
+  win.title = 'Открыть текст песни';
+  win.innerHTML = '<div class="lyrics-window-lines"></div>';
+  document.body.appendChild(win);
+  const linesEl = win.querySelector('.lyrics-window-lines');
+  const lineEls = new Map();
+  let renderedIndex = -999;
+  let renderedKey = '';
+  let requestedKey = '';
+  let placeholderKey = '';
+  function currentTrack() {
+    try { return queue && queue[current] ? queue[current] : null; } catch (error) { return null; }
+  }
+  function trackKey(track) { return track ? String(track.id || track.fullId || track.title || '') : ''; }
+  function ensureLyrics() {
+    if (!enabled || authRequired) return;
+    const track = currentTrack();
+    if (!track) return;
+    const key = trackKey(track);
+    if (key && key !== requestedKey) {
+      requestedKey = key;
+      renderedIndex = -999;
+      renderedKey = '';
+      placeholderKey = '';
+      clearLines();
+      loadLyrics(track);
+    }
+  }
+  function clearLines() {
+    lineEls.forEach(function (element) { element.remove(); });
+    lineEls.clear();
+    linesEl.innerHTML = '';
+  }
+  function wordsOf(line) {
+    return line.words && line.words.length ? line.words : [{ text: line.text, start: line.start, end: line.end || line.start + 3 }];
+  }
+  function createLine(index, line) {
+    const element = document.createElement('div');
+    element.className = 'lyrics-window-line';
+    element.dataset.index = String(index);
+    wordsOf(line).forEach(function (word) {
+      const span = document.createElement('span');
+      span.className = 'lyrics-window-word';
+      span.textContent = word.text;
+      element.appendChild(span);
+    });
+    return element;
+  }
+  function offsetStyle(offset) {
+    const table = {
+      '-3': { y: -122, scale: 0.58, opacity: 0, blur: 8 },
+      '-2': { y: -92, scale: 0.64, opacity: 0, blur: 6 },
+      '-1': { y: -49, scale: 0.74, opacity: 0.36, blur: 2.4 },
+      '0': { y: 0, scale: 1, opacity: 1, blur: 0 },
+      '1': { y: 49, scale: 0.74, opacity: 0.36, blur: 2.4 },
+      '2': { y: 92, scale: 0.64, opacity: 0, blur: 6 },
+      '3': { y: 122, scale: 0.58, opacity: 0, blur: 8 }
+    };
+    return table[String(offset)] || table['0'];
+  }
+  function applyOffset(element, offset) {
+    const style = offsetStyle(offset);
+    element.dataset.offset = String(offset);
+    element.style.transform = 'translateY(calc(-50% + ' + style.y + 'px)) scale(' + style.scale + ')';
+    element.style.opacity = String(style.opacity);
+    element.style.filter = 'blur(' + style.blur + 'px)';
+    element.style.zIndex = String(10 - Math.abs(offset));
+    if (offset !== 0) {
+      const fill = offset < 0 ? '100%' : '0%';
+      Array.from(element.children).forEach(function (wordEl) {
+        wordEl.style.setProperty('--fill', fill);
+        wordEl.classList.remove('is-active');
+        wordEl.classList.toggle('is-sung', offset < 0);
+      });
+    }
+  }
+  function renderLines(index, direction) {
+    Array.from(lineEls.entries()).forEach(function (entry) {
+      const lineIndex = entry[0];
+      const element = entry[1];
+      const offset = lineIndex - index;
+      if (offset < -2 || offset > 2) {
+        lineEls.delete(lineIndex);
+        applyOffset(element, offset < 0 ? -3 : 3);
+        setTimeout(function () { element.remove(); }, 720);
+      }
+    });
+    for (let offset = -2; offset <= 2; offset++) {
+      const lineIndex = index + offset;
+      const line = karaokeLines[lineIndex];
+      if (!line) continue;
+      let element = lineEls.get(lineIndex);
+      if (!element) {
+        element = createLine(lineIndex, line);
+        lineEls.set(lineIndex, element);
+        linesEl.appendChild(element);
+        if (direction === 0) {
+          applyOffset(element, offset);
+        } else {
+          element.style.transition = 'none';
+          applyOffset(element, direction > 0 ? 3 : -3);
+          void element.offsetWidth;
+          element.style.transition = '';
+          const target = element;
+          const targetOffset = offset;
+          requestAnimationFrame(function () { applyOffset(target, targetOffset); });
+        }
+      } else if (element.dataset.offset !== String(offset)) {
+        applyOffset(element, offset);
+      }
+    }
+  }
+  function renderPlaceholder(message) {
+    const key = requestedKey + '|' + message;
+    if (placeholderKey === key) return;
+    placeholderKey = key;
+    renderedIndex = -999;
+    renderedKey = '';
+    clearLines();
+    const element = document.createElement('div');
+    element.className = 'lyrics-window-placeholder';
+    element.textContent = message;
+    linesEl.appendChild(element);
+  }
+  function update() {
+    requestAnimationFrame(update);
+    const track = currentTrack();
+    win.hidden = !enabled || authRequired || !track;
+    if (win.hidden) return;
+    ensureLyrics();
+    if (!karaokeLines.length) {
+      const source = document.getElementById('karaokeSource');
+      const loading = source && source.textContent.indexOf('Загружаю') !== -1;
+      renderPlaceholder(loading ? 'Загружаю текст…' : 'Текст этого трека недоступен');
+      return;
+    }
+    if (placeholderKey) { placeholderKey = ''; clearLines(); }
+    const time = Math.max(0, audio.currentTime || 0);
+    let index = 0;
+    karaokeLines.forEach(function (line, lineIndex) { if (time >= line.start) index = lineIndex; });
+    const key = requestedKey + '|' + karaokeLines.length;
+    if (index !== renderedIndex || key !== renderedKey) {
+      let direction = 0;
+      if (key === renderedKey && renderedIndex >= 0 && Math.abs(index - renderedIndex) === 1) direction = index > renderedIndex ? 1 : -1;
+      if (key !== renderedKey || (renderedIndex >= 0 && Math.abs(index - renderedIndex) > 1)) clearLines();
+      renderedIndex = index;
+      renderedKey = key;
+      renderLines(index, direction);
+    }
+    const line = karaokeLines[index];
+    const element = lineEls.get(index);
+    if (!line || !element) return;
+    const words = wordsOf(line);
+    Array.from(element.children).forEach(function (wordEl, wordIndex) {
+      const word = words[wordIndex];
+      if (!word) return;
+      let fill = 0;
+      if (time >= word.end) fill = 100;
+      else if (time > word.start) fill = (time - word.start) / Math.max(0.08, word.end - word.start) * 100;
+      wordEl.style.setProperty('--fill', fill.toFixed(2) + '%');
+      wordEl.classList.toggle('is-sung', time >= word.end);
+      wordEl.classList.toggle('is-active', time >= word.start && time < word.end);
+    });
+  }
+  toggle.addEventListener('change', function () {
+    enabled = Boolean(toggle.checked);
+    try { localStorage.setItem(storageKey, String(enabled)); } catch (error) {}
+    if (enabled) requestedKey = '';
+  });
+  win.addEventListener('click', function () { openLyrics(); });
+  requestAnimationFrame(update);
 })();
 
