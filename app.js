@@ -1563,6 +1563,128 @@ async function clearSession(message) {
   setAuthRequired(true, message || 'Вы вышли из аккаунта. Для доступа войдите через Яндекс ID.');
   openModal();
 }
+
+const checkUpdateButton = document.getElementById('checkUpdateButton');
+const installUpdateButton = document.getElementById('installUpdateButton');
+const openReleaseButton = document.getElementById('openReleaseButton');
+const updateVersionText = document.getElementById('updateVersionText');
+const updateStatus = document.getElementById('updateStatus');
+const updateProgress = document.getElementById('updateProgress');
+const updateProgressBar = document.getElementById('updateProgressBar');
+const updateNotes = document.getElementById('updateNotes');
+let updateBusy = false;
+function formatUpdateSize(bytes) {
+  const value = Number(bytes || 0);
+  if (value < 1024) return value + ' Б';
+  if (value < 1024 * 1024) return Math.round(value / 1024) + ' КБ';
+  return (value / 1024 / 1024).toFixed(1).replace('.', ',') + ' МБ';
+}
+function setUpdateBusy(busy) {
+  updateBusy = busy;
+  if (checkUpdateButton) checkUpdateButton.disabled = busy;
+  if (installUpdateButton) installUpdateButton.disabled = busy;
+  if (openReleaseButton) openReleaseButton.disabled = busy;
+}
+function setUpdateProgress(percent, visible) {
+  if (!updateProgress || !updateProgressBar) return;
+  updateProgress.hidden = !visible;
+  updateProgressBar.style.width = Math.max(0, Math.min(100, Number(percent || 0))) + '%';
+}
+async function refreshUpdateVersion() {
+  if (!updateVersionText) return;
+  if (!window.desktopAPI || !window.desktopAPI.getUpdateState) {
+    updateVersionText.textContent = 'Проверка обновлений доступна в настольной версии приложения.';
+    if (checkUpdateButton) checkUpdateButton.disabled = true;
+    return;
+  }
+  try {
+    const state = await window.desktopAPI.getUpdateState();
+    updateVersionText.textContent = 'Текущая версия ' + state.currentVersion + '. Проверка смотрит последний релиз на GitHub.';
+    if (state.rolledBackFrom) updateStatus.textContent = 'Предыдущее обновление ' + state.rolledBackFrom + ' было отменено после неудачного запуска. Сейчас работает версия ' + state.currentVersion + '.';
+  } catch (error) {
+    updateVersionText.textContent = 'Не удалось определить текущую версию приложения.';
+  }
+}
+if (window.desktopAPI && window.desktopAPI.onUpdateProgress) {
+  window.desktopAPI.onUpdateProgress(function (payload) {
+    if (!payload) return;
+    if (payload.message) updateStatus.textContent = payload.message;
+    setUpdateProgress(payload.percent, payload.phase !== 'error');
+    if (payload.phase === 'error') setUpdateBusy(false);
+  });
+}
+if (checkUpdateButton) {
+  checkUpdateButton.addEventListener('click', async function () {
+    if (updateBusy || !window.desktopAPI || !window.desktopAPI.checkForUpdates) return;
+    setUpdateBusy(true);
+    installUpdateButton.hidden = true;
+    openReleaseButton.hidden = true;
+    updateNotes.hidden = true;
+    updateStatus.textContent = 'Проверяю последний релиз на GitHub.';
+    setUpdateProgress(12, true);
+    try {
+      const result = await window.desktopAPI.checkForUpdates();
+      setUpdateProgress(0, false);
+      if (!result || !result.ok) {
+        updateStatus.textContent = result && result.message ? result.message : 'Не удалось проверить обновление.';
+        return;
+      }
+      updateVersionText.textContent = 'Текущая версия ' + result.currentVersion + '. Последняя версия на GitHub ' + result.latestVersion + '.';
+      if (!result.updateAvailable) {
+        updateStatus.textContent = 'Установлена последняя версия.';
+        return;
+      }
+      if (result.notes) {
+        updateNotes.textContent = result.notes;
+        updateNotes.hidden = false;
+      }
+      if (result.fullUpdateRequired) {
+        updateStatus.textContent = 'Вышла версия ' + result.latestVersion + '. Для неё нужна полная сборка приложения.';
+        openReleaseButton.hidden = false;
+        return;
+      }
+      updateStatus.textContent = 'Вышла версия ' + result.latestVersion + '. Изменилось файлов ' + result.changedCount + '. Размер загрузки ' + formatUpdateSize(result.downloadSize) + '.';
+      installUpdateButton.hidden = false;
+    } catch (error) {
+      setUpdateProgress(0, false);
+      updateStatus.textContent = 'Не удалось проверить обновление. Проверьте подключение к интернету и попробуйте ещё раз.';
+    } finally {
+      setUpdateBusy(false);
+    }
+  });
+}
+if (installUpdateButton) {
+  installUpdateButton.addEventListener('click', async function () {
+    if (updateBusy || !window.desktopAPI || !window.desktopAPI.installUpdate) return;
+    setUpdateBusy(true);
+    updateStatus.textContent = 'Готовлю обновление.';
+    setUpdateProgress(2, true);
+    try {
+      const result = await window.desktopAPI.installUpdate();
+      if (!result || !result.ok) {
+        setUpdateProgress(0, false);
+        updateStatus.textContent = result && result.message ? result.message : 'Не удалось установить обновление.';
+        setUpdateBusy(false);
+        return;
+      }
+      updateStatus.textContent = 'Обновление ' + result.version + ' готово. Приложение перезапускается.';
+      setUpdateProgress(100, true);
+    } catch (error) {
+      setUpdateProgress(0, false);
+      updateStatus.textContent = 'Не удалось установить обновление. Текущая версия продолжает работать.';
+      setUpdateBusy(false);
+    }
+  });
+}
+if (openReleaseButton) {
+  openReleaseButton.addEventListener('click', async function () {
+    if (updateBusy || !window.desktopAPI || !window.desktopAPI.openUpdateRelease) return;
+    try { await window.desktopAPI.openUpdateRelease(); }
+    catch (error) { updateStatus.textContent = 'Не удалось открыть страницу релиза.'; }
+  });
+}
+refreshUpdateVersion();
+
 logoutButton.addEventListener('click', function () { clearSession(); });
 async function initAccount() {
   await loadStoredAuth();

@@ -1,13 +1,13 @@
 {
   "name": "yandexvibe",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Настольный клиент Яндекс Музыки YandexVibe",
-  "author": "TopTyTSigma",
+  "author": "xhasturx",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win portable",
-    "check": "node --check app.js && node --check main.js && node --check preload.js",
+    "check": "node --check app.js && node --check main.js && node --check app-main.js && node --check update-core.js && node --check preload.js && node scripts/test-update-core.mjs",
     "release": "node scripts/publish-release.mjs"
   },
   "devDependencies": {
@@ -22,6 +22,8 @@
       "styles.css",
       "app.js",
       "main.js",
+      "update-core.js",
+      "app-main.js",
       "preload.js",
       "README.md",
       "LICENSE",
@@ -41,12 +43,13 @@
     ]
   },
   "license": "MIT",
-  "homepage": "https://github.com/TopTyTSigma/YandexVibe#readme",
+  "homepage": "https://github.com/xhasturx/YandexVibe#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TopTyTSigma/YandexVibe.git"
+    "url": "git+https://github.com/xhasturx/YandexVibe.git"
   },
   "bugs": {
-    "url": "https://github.com/TopTyTSigma/YandexVibe/issues"
-  }
+    "url": "https://github.com/xhasturx/YandexVibe/issues"
+  },
+  "updateBootstrap": 1
 }

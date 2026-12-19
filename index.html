@@ -135,6 +135,18 @@
       <input id='discordRpcToggle' type='checkbox' checked aria-label='Включить Discord RPC'>
     </label>
     <p class='muted' id='tokenStatus' aria-live='polite'>После входа загрузятся ваши карточки, треки, плейлисты и тексты песен.</p>
+    <section class='settings-group update-settings' id='updateSettings'>
+      <h3>Обновление</h3>
+      <p id='updateVersionText'>Проверяю текущую версию приложения.</p>
+      <div class='update-actions'>
+        <button type='button' class='ghost update-button' id='checkUpdateButton'>Проверить обновление</button>
+        <button type='button' class='primary update-button' id='installUpdateButton' hidden>Обновить и перезапустить</button>
+        <button type='button' class='ghost update-button' id='openReleaseButton' hidden>Открыть релиз</button>
+      </div>
+      <p class='update-status' id='updateStatus' aria-live='polite'>Приложение скачает только изменившиеся файлы и сохранит предыдущую версию для отката.</p>
+      <div class='update-progress' id='updateProgress' hidden><span id='updateProgressBar'></span></div>
+      <p class='update-notes' id='updateNotes' hidden></p>
+    </section>
   </div>
 </div>
 <script src='app.js'></script>
