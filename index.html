@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang='ru'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>YandexVibe</title>
+<link rel='stylesheet' href='styles.css'>
+</head>
+<body class='auth-locked'><div class='window-titlebar' id='windowTitlebar'><div class='window-title'><span class='window-title-dot'></span>YandexVibe</div><div class='window-controls'><button type='button' data-window-action='minimize' aria-label='Свернуть'><svg viewBox='0 0 12 12' aria-hidden='true'><path d='M1 6h10'/></svg></button><button type='button' data-window-action='toggle-maximize' aria-label='Развернуть или восстановить'><svg viewBox='0 0 12 12' aria-hidden='true'><rect x='2' y='2' width='8' height='8'/></svg></button><button type='button' class='window-close' data-window-action='close' aria-label='Закрыть'><svg viewBox='0 0 12 12' aria-hidden='true'><path d='M2 2l8 8M10 2l-8 8'/></svg></button></div></div>
+<div class='app'>
+  <aside class='rail' aria-label='Боковая панель'>
+    <div class='logo-mark'><svg class="ym-icon" viewBox="0 0 144 144" aria-hidden="true"><rect class="ym-bg" width="144" height="144" rx="41"/><path class="ym-glyph" d="m130.863 57.739-.468-2.327-19.788-3.457 11.498-15.557-1.337-1.462-16.913 8.11 2.139-21.54-1.738-.997-10.295 17.418L82.395 12H80.39l2.74 25.064-29.08-23.269-2.474.732 22.396 28.122-44.323-14.76-2.006 2.261L67.22 52.686l-54.618 4.521-.602 3.39 56.757 6.184-47.33 39.157 2.005 2.726 56.356-30.648-11.164 53.983h3.41l21.592-50.792 13.17 39.756 2.34-1.795-5.415-40.42 20.524 23.268 1.337-2.128-15.711-28.853 21.928 8.111.201-2.46-19.655-14.493 18.518-4.454Z"/></svg></div>
+    <nav aria-label='Основная навигация'><span class='nav-indicator' aria-hidden='true'></span>
+      <button class='nav active' data-target='home' aria-current='page'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z'/></svg></span><small>Главная</small></button>
+      <button class='nav' data-target='search'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><circle cx='11' cy='11' r='7'/><path d='m20 20-3.8-3.8'/></svg></span><small>Поиск</small></button>
+      <button class='nav' data-target='library'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M5 4h3v16H5zM11 4h3v16h-3zM17.2 5.2l2.8.8-4.2 14.8-2.8-.8z'/></svg></span><small>Библиотека</small></button>
+      <button class='nav' data-target='favorites'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M12 20.7C6.4 17 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.4.9 4.4 2.4C13 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7.1-9 10.8z'/></svg></span><small>Любимое</small></button>
+      <button class='nav' data-target='playlists'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='5' cy='6' r='1'/><circle cx='5' cy='12' r='1'/><circle cx='5' cy='18' r='1'/></svg></span><small>Плейлисты</small></button>
+      <button class='nav wave-play' data-target='home'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M3 12h3l2-6 4 12 3-8 2 2h4'/></svg></span><small>Волна</small></button>
+    </nav>
+    <button class='rail-button settings-open'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='8' r='4'/><path d='M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6'/></svg></span><small>Аккаунт</small></button>
+  </aside>
+  <main aria-label='Содержимое'>
+    <header class='topbar'>
+      <div class='searchbox'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><circle cx='11' cy='11' r='7'/><path d='m20 20-3.8-3.8'/></svg><label class='sr-only' for='searchInput'>Поиск треков и артистов</label><input id='searchInput' type='search' placeholder='Поиск в Яндекс Музыке' aria-label='Поиск в Яндекс Музыке'></div>
+      <div class='profile'><span class='avatar' id='profileAvatar'>Я</span><div><strong id='profileName'>Вход требуется</strong><small id='accountStatus'>Яндекс ID</small></div></div>
+    </header>
+    <section class='view active' id='home'>
+      <div class='page-head'><div><h1>Главная</h1><p>Карточки и треки загружаются из Яндекс Музыки</p></div></div>
+      <div class='chips'><button class='chip active'>Все</button><button class='chip wave-play'>Моя волна</button><button class='chip' data-goto='playlists'>Плейлисты</button><button class='chip' data-goto='favorites'>Любимое</button></div>
+      
+<section class='wave-window wave-window-embedded is-open' id='waveWindow' aria-label='Моя волна'>
+  <canvas id='waveWindowCanvas' aria-hidden='true'></canvas>
+  <div class='wave-window-shade' aria-hidden='true'></div>
+  <header class='wave-window-head'>
+    <div>
+      <span class='wave-window-kicker'>Яндекс Музыка</span>
+      <h2>Моя волна</h2>
+      <p id='waveWindowStatus'>Нажмите play, чтобы запустить волну</p>
+    </div>
+    <button type='button' class='wave-window-settings' id='waveSettingsOpen'>Настройки волны</button>
+  </header>
+  <button type='button' class='wave-window-play' id='waveWindowPlay' aria-label='Запустить Мою волну'><span id='waveWindowPlayIcon'></span></button>
+  <div class='wave-window-track' aria-live='polite'>
+    <span class='thumb wave-window-cover' id='waveWindowCover' aria-hidden='true'>М</span>
+    <div class='wave-window-track-text'>
+      <strong id='waveWindowTitle'>Моя волна</strong>
+      <span id='waveWindowArtist'>Персональный поток треков</span>
+    </div>
+  </div>
+</section>
+<div class='section-head'><h2>Подборки из Яндекс Музыки</h2><button class='link' data-goto='playlists'>Все плейлисты</button></div>
+      <div class='cards' id='homeCards'></div>
+      <div class='section-head'><h2 id='homeTracksTitle'>Треки из Яндекс Музыки</h2><span class='muted'>Нажмите на трек, чтобы включить</span></div>
+      <div class='tracks' id='trackList'></div>
+    </section>
+    <section class='view' id='search'>
+      <div class='page-head'><div><h1>Поиск</h1><p>Результаты поиска в каталоге Яндекс Музыки</p></div></div>
+      <div class='tracks' id='searchResults'></div>
+    </section>
+    <section class='view' id='library'>
+      <div class='page-head'><div><h1>Библиотека</h1><p>Любимые треки и плейлисты вашего аккаунта</p></div></div>
+      <div class='cards' id='libraryCards'></div>
+    </section>
+    <section class='view' id='favorites'>
+      <div class='page-head'><div><h1>Любимое</h1><p>Треки из раздела «Мне нравится» в Яндекс Музыке</p></div></div>
+      <div class='tracks' id='favoritesList'></div>
+    </section>
+    <section class='view' id='playlists'>
+      <div class='page-head'><div><h1>Плейлисты</h1><p>Личные плейлисты вашего аккаунта</p></div></div>
+      <div class='cards' id='playlistCards'></div>
+    </section>
+  <section class='view' id='artist'>
+      <button class='ghost artist-back' id='artistBack'>Назад</button>
+      <div class='artist-hero'><span class='thumb artist-cover' id='artistCover'>Я</span><div><span class='badge'>Артист</span><h1 id='artistName'>Артист</h1><p id='artistMeta'>Треки и альбомы из Яндекс Музыки</p><button class='primary' id='artistPlayAll'>Слушать популярные</button></div></div>
+      <div class='section-head'><h2>Популярные треки</h2><span class='muted'>Нажмите на трек, чтобы включить</span></div>
+      <div class='tracks' id='artistTrackList'></div>
+      <div class='section-head'><h2>Альбомы</h2></div>
+      <div class='cards' id='artistAlbums'></div>
+    </section>
+    </main>
+</div>
+<footer class='player' aria-label='Плеер'>
+  <div class='now'><span class='thumb big-thumb' id='nowCover' style='--a:#4338ca;--b:#9a3412'>Я</span><div class='now-text'><strong id='nowTitle'>Войдите в аккаунт</strong><button type='button' class='now-artist' id='nowArtist'>Яндекс ID</button></div><button class='icon' id='nowLike' aria-label='Добавить в любимое' aria-pressed='false'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M12 20.7C6.4 17 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.4.9 4.4 2.4C13 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7.1-9 10.8z'/></svg></button></div>
+  <div class='controls'>
+    <div class='buttons'><button class='icon toggle' id='shuffleBtn' aria-label='Случайный порядок' aria-pressed='false'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M4 6h4l10 12h4M20 6h-4l-2.5 3M4 18h4l2.5-3M19 3l3 3-3 3M19 15l3 3-3 3'/></svg></button><button class='icon' id='prevBtn' aria-label='Предыдущий трек'><svg class='icon-svg filled' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 5h2v14H6zM19 6l-9 6 9 6z'/></svg></button><button class='play' id='playBtn' aria-label='Воспроизвести'><svg class='icon-svg filled' viewBox='0 0 24 24' aria-hidden='true'><path d='M8 5v14l11-7z'/></svg></button><button class='icon' id='nextBtn' aria-label='Следующий трек'><svg class='icon-svg filled' viewBox='0 0 24 24' aria-hidden='true'><path d='M16 5h2v14h-2zM5 6l9 6-9 6z'/></svg></button><button class='icon toggle' id='repeatBtn' aria-label='Повтор трека' aria-pressed='false'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M17 3l3 3-3 3M20 6H8a4 4 0 0 0-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 0 0 4-4v-1'/></svg></button></div>
+    <div class='progress-row'><span id='elapsed'>0:00</span><input id='progress' type='range' min='0' max='1' value='0' aria-label='Позиция трека'><span id='duration'>0:00</span></div>
+  </div>
+  <div class='volume'><button class='icon' id='eqBtn' aria-label='Эквалайзер' title='Эквалайзер'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M4 7h8M18 7h2M4 17h2M12 17h8'/><circle cx='15' cy='7' r='2.4'/><circle cx='9' cy='17' r='2.4'/></svg></button><button class='icon' id='lyricsBtn' aria-label='Текст трека'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7'/></svg></button><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M4 10v4h3l5 4V6l-5 4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11'/></svg></span><input id='volume' type='range' min='0' max='100' value='70' style='--fill:70%' aria-label='Громкость'></div>
+</footer>
+
+<div class='karaoke' id='karaokeOverlay' hidden>
+  <div class='karaoke-bg' id='karaokeBg'></div>
+  <div class='karaoke-shade'></div>
+  <header class='karaoke-head'>
+    <span class='thumb karaoke-cover' id='karaokeCover'>Я</span>
+    <div class='karaoke-meta'><strong id='karaokeTitle'>Текст трека</strong><button type='button' class='karaoke-artist' id='karaokeArtist'>Яндекс Музыка</button></div>
+    <button class='icon karaoke-close' id='karaokeClose' aria-label='Закрыть караоке-текст'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>
+  </header>
+  <div class='karaoke-lines' id='karaokeLines' aria-live='off'></div>
+  <div class='claude-effects' id='claudeEffects' aria-hidden='true'></div><div class='claude-theme' id='claudeTheme' hidden></div><div class='karaoke-source' id='karaokeSource'></div>
+  <div class='karaoke-eq' id='karaokeEq' aria-hidden='true'></div>
+</div>
+<div class='eq-backdrop' id='eqPanel' hidden>
+  <section class='eq-sheet' role='dialog' aria-modal='true' aria-labelledby='eqTitle'>
+    <div class='eq-head'><div><h2 id='eqTitle'>Эквалайзер</h2><p>Тяните жёлтые точки вверх для усиления и вниз для ослабления. Сверху +12 дБ, снизу −12 дБ.</p></div><button class='icon eq-close' id='eqClose' aria-label='Закрыть эквалайзер'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button></div>
+    <label class='eq-toggle'><span><strong>Включить эквалайзер</strong><small>Обработка применяется к текущему треку</small></span><input id='eqEnabled' type='checkbox' checked aria-label='Включить эквалайзер'></label>
+    <div class='eq-presets' id='eqPresets' aria-label='Пресеты эквалайзера'></div>
+    <div class='eq-graph-wrap'><svg id='eqGraph' viewBox='0 0 560 320' role='group' aria-label='График эквалайзера с перетаскиваемыми точками'></svg><div class='eq-readout' id='eqReadout'></div></div>
+    <div class='eq-actions'><button class='ghost' id='eqReset'>Сбросить</button></div>
+  </section>
+</div>
+<div class='lyrics-backdrop' id='lyricsPanel' hidden>
+  <aside class='lyrics-sheet' role='dialog' aria-modal='true' aria-labelledby='lyricsTitle'>
+    <button class='icon lyrics-close' id='lyricsClose' aria-label='Закрыть текст трека'><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>
+    <div class='lyrics-head'><span class='thumb lyrics-cover' id='lyricsCover'>Я</span><div><h2 id='lyricsTitle'>Текст трека</h2><button type='button' class='lyrics-artist' id='lyricsArtist'>Яндекс Музыка</button></div></div>
+    <div class='lyrics-text' id='lyricsText' aria-live='polite'>Выберите трек, чтобы загрузить текст из Яндекс Музыки.</div>
+  </aside>
+</div>
+<div class='modal-backdrop' id='settingsModal'>
+  <div class='modal settings-modal' role='dialog' aria-modal='true' aria-labelledby='loginTitle' aria-describedby='tokenStatus'>
+    <button class='icon modal-close' id='modalClose' aria-label='Закрыть окно аккаунта' hidden><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M6 6l12 12M18 6L6 18'/></svg></button>
+    <div class='modal-logo'><svg class="ym-icon" viewBox="0 0 144 144" aria-hidden="true"><rect class="ym-bg" width="144" height="144" rx="41"/><path class="ym-glyph" d="m130.863 57.739-.468-2.327-19.788-3.457 11.498-15.557-1.337-1.462-16.913 8.11 2.139-21.54-1.738-.997-10.295 17.418L82.395 12H80.39l2.74 25.064-29.08-23.269-2.474.732 22.396 28.122-44.323-14.76-2.006 2.261L67.22 52.686l-54.618 4.521-.602 3.39 56.757 6.184-47.33 39.157 2.005 2.726 56.356-30.648-11.164 53.983h3.41l21.592-50.792 13.17 39.756 2.34-1.795-5.415-40.42 20.524 23.268 1.337-2.128-15.711-28.853 21.928 8.111.201-2.46-19.655-14.493 18.518-4.454Z"/></svg></div>
+    <h2 id='loginTitle'>Вход в Яндекс Музыку</h2>
+    <p id='loginDescription'>Для полного доступа войдите через Яндекс ID. Гостевого режима в приложении нет.</p>
+    <button class='primary' id='yandexIdLogin'>Войти через Яндекс ID</button>
+    <button class='ghost' id='logoutButton' hidden>Выйти из аккаунта</button>
+    <div class='app-settings' id='appSettings'>
+      <section class='settings-group'><h3>Оформление</h3><p>Вайб сохраняет текущий вид. Минимализм включает чёрный OLED-фон и разделы сверху. Sync повторяет оформление из ролика PulseSync со стеклянными панелями и градиентным фоном. Apple оставляет обычный интерфейс, а снизу ставит раскрывающийся Dynamic Island и панель разделов.</p><div class='segmented segmented-four' role='group' aria-label='Оформление'><button type='button' data-pref='theme' data-value='vibe'>Вайб</button><button type='button' data-pref='theme' data-value='minimal'>Минимализм</button><button type='button' data-pref='theme' data-value='sync'>sync</button><button type='button' data-pref='theme' data-value='apple'>Apple</button></div></section>
+      <section class='settings-group'><h3>Караоке</h3><p>Печатающий режим показывает буквы по ходу вокала. Новый режим поднимает и увеличивает звучащие слова. Claude повторяет кинетическую анимацию текста из видео с подъёмом слов и букв.</p><div class='segmented segmented-four' role='group' aria-label='Режим караоке'><button type='button' data-pref='karaokeMode' data-value='normal'>Обычный</button><button type='button' data-pref='karaokeMode' data-value='typing'>Печатающий</button><button type='button' data-pref='karaokeMode' data-value='claude'>Claude</button><button type='button' data-pref='karaokeMode' data-value='new'>Новый</button></div></section>
+      <section class='settings-group' id='whisperSettings'><h3>Текст и караоке</h3><p>Whisper может разобрать аудио трека самостоятельно и построить пословный текст для караоке. Отдельные треки выбираются по правой кнопке мыши.</p><label class='discord-toggle whisper-toggle'><span><strong>Разбирать текста треков самостоятельно (с помощью Whisper)</strong><small>Когда настройка включена, можно отметить треки, которые нужно разбирать всегда или никогда.</small></span><input type='checkbox' id='whisperSelfToggle'></label><div id='whisperAllWrap' hidden><label class='discord-toggle whisper-toggle'><span><strong>Разбирать каждый трек (кроме исключённых)</strong><small>Трек будет стоять на паузе перед началом, пока Whisper полностью его не разберёт. Если настройка выключена, разбираются только отмеченные вами треки.</small></span><input type='checkbox' id='whisperAllToggle'></label><p class='whisper-selection-status' id='whisperSelectionStatus'></p></div></section><section class='settings-group' id='waveSettings'><h3>Моя волна</h3><p>Настройки применяются к следующим трекам волны. Очередь будет подгружаться по мере прослушивания.</p><span class='settings-label'>Характер</span><div class='segmented segmented-three'><button type='button' data-pref='waveDiversity' data-value='favorite'>Любимое</button><button type='button' data-pref='waveDiversity' data-value='popular'>Популярное</button><button type='button' data-pref='waveDiversity' data-value='discover'>Незнакомое</button></div><span class='settings-label'>Настроение</span><div class='segmented segmented-five'><button type='button' data-pref='waveMood' data-value='all'>Любое</button><button type='button' data-pref='waveMood' data-value='active'>Бодрое</button><button type='button' data-pref='waveMood' data-value='fun'>Весёлое</button><button type='button' data-pref='waveMood' data-value='calm'>Спокойное</button><button type='button' data-pref='waveMood' data-value='sad'>Грустное</button></div><span class='settings-label'>Язык</span><div class='segmented segmented-four'><button type='button' data-pref='waveLanguage' data-value='any'>Любой</button><button type='button' data-pref='waveLanguage' data-value='ru'>Русский</button><button type='button' data-pref='waveLanguage' data-value='en'>Иностранный</button><button type='button' data-pref='waveLanguage' data-value='without-words'>Без слов</button></div><label class='discord-toggle wave-known-toggle'><span><strong>Пропускать известные треки</strong><small>Волна будет обходить треки, которые уже звучали, отмечены как любимые или лежат в ваших плейлистах.</small></span><input type='checkbox' id='waveSkipKnownToggle'></label></section>
+    </div>
+    <label class='discord-toggle'>
+      <span><strong>Discord RPC</strong><small id='discordRpcStatus'>Статус активности «Слушает»</small></span>
+      <input id='discordRpcToggle' type='checkbox' checked aria-label='Включить Discord RPC'>
+    </label>
+    <p class='muted' id='tokenStatus' aria-live='polite'>После входа загрузятся ваши карточки, треки, плейлисты и тексты песен.</p>
+  </div>
+</div>
+<script src='app.js'></script>
+</body>
+</html>

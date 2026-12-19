@@ -1,0 +1,51 @@
+{
+  "name": "yandexvibe",
+  "version": "1.0.0",
+  "description": "Настольный клиент Яндекс Музыки YandexVibe",
+  "author": "TopTyTSigma",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable",
+    "check": "node --check app.js && node --check main.js && node --check preload.js"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "ru.yandexvibe.app",
+    "productName": "YandexVibe",
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "main.js",
+      "preload.js",
+      "README.md",
+      "LICENSE",
+      "asr_align.py"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "portable",
+      "icon": "build/icon.ico",
+      "artifactName": "YandexVibe-${version}-windows-x64.exe",
+      "signExecutable": false
+    },
+    "asarUnpack": [
+      "asr_align.py"
+    ]
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/TopTyTSigma/YandexVibe#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TopTyTSigma/YandexVibe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TopTyTSigma/YandexVibe/issues"
+  }
+}
