@@ -1,13 +1,13 @@
 {
   "name": "yandexvibe",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Настольный клиент Яндекс Музыки YandexVibe",
   "author": "xhasturx",
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "electron . --no-sandbox",
     "dist": "electron-builder --win portable",
-    "check": "node --check app.js && node --check main.js && node --check app-main.js && node --check plugin-core.js && node --check update-core.js && node --check preload.js && node scripts/test-plugin-core.mjs && node scripts/test-update-core.mjs",
+    "check": "node --check app.js && node --check main.js && node --check app-main.js && node --check plugin-core.js && node --check update-core.js && node --check preload.js && node scripts/test-plugin-core.mjs && node scripts/test-update-core.mjs && node scripts/test-sync.mjs",
     "release": "node scripts/publish-release.mjs"
   },
   "devDependencies": {

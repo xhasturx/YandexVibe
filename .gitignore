@@ -12,3 +12,5 @@ auth.json
 Thumbs.db
 .github/workflows/
 .release-notes.md
+.yv-cache/
+*-yandexvibe-asr.wav

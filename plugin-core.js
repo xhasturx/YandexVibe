@@ -293,11 +293,80 @@ function writeJsonAtomic(file, value) {
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), 'utf8');
   fs.renameSync(temporary, file);
 }
-function createPluginService(root) {
-  const installedRoot = path.join(root, 'installed');
-  const registryPath = path.join(root, 'registry.json');
+function createPluginService(root, fallbackRoots) {
+  let activeRoot = root;
+  let installedRoot = path.join(activeRoot, 'installed');
+  let registryPath = path.join(activeRoot, 'registry.json');
+  let storageReady = false;
+  function probeRoot(candidate) {
+    let probeDir = '';
+    try {
+      const installed = path.join(candidate, 'installed');
+      fs.mkdirSync(installed, { recursive: true });
+      probeDir = path.join(installed, '.write-probe-' + process.pid + '-' + crypto.randomBytes(4).toString('hex'));
+      fs.mkdirSync(probeDir);
+      const probeFile = path.join(probeDir, 'probe.txt');
+      fs.writeFileSync(probeFile, 'ok');
+      fs.renameSync(probeFile, path.join(probeDir, 'renamed.txt'));
+      const renamedDir = probeDir + '-renamed';
+      fs.renameSync(probeDir, renamedDir);
+      probeDir = renamedDir;
+      fs.rmSync(probeDir, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (probeDir) {
+        try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch (cleanupError) {}
+      }
+      return false;
+    }
+  }
+  function migrateStorage(fromRoot, toRoot) {
+    try {
+      const fromInstalled = path.join(fromRoot, 'installed');
+      const toInstalled = path.join(toRoot, 'installed');
+      fs.mkdirSync(toInstalled, { recursive: true });
+      if (fs.existsSync(fromInstalled)) {
+        fs.readdirSync(fromInstalled, { withFileTypes: true }).forEach(function (entry) {
+          if (!entry.isDirectory() || !PLUGIN_ID_PATTERN.test(entry.name)) return;
+          const destination = path.join(toInstalled, entry.name);
+          if (!fs.existsSync(destination)) fs.cpSync(path.join(fromInstalled, entry.name), destination, { recursive: true });
+        });
+      }
+      const sourceRegistry = readJsonFile(path.join(fromRoot, 'registry.json'));
+      if (isPlainObject(sourceRegistry) && isPlainObject(sourceRegistry.plugins)) {
+        const destinationRegistryPath = path.join(toRoot, 'registry.json');
+        const destinationRegistry = readJsonFile(destinationRegistryPath);
+        const merged = isPlainObject(destinationRegistry) && isPlainObject(destinationRegistry.plugins) ? destinationRegistry : { plugins: {} };
+        let changed = false;
+        Object.keys(sourceRegistry.plugins).forEach(function (id) {
+          if (!Object.prototype.hasOwnProperty.call(merged.plugins, id)) {
+            merged.plugins[id] = sourceRegistry.plugins[id];
+            changed = true;
+          }
+        });
+        if (changed) writeJsonAtomic(destinationRegistryPath, merged);
+      }
+    } catch (error) {}
+  }
   function ensureStorage() {
-    fs.mkdirSync(installedRoot, { recursive: true });
+    if (storageReady) {
+      fs.mkdirSync(installedRoot, { recursive: true });
+      return;
+    }
+    const candidates = [];
+    [root].concat(Array.isArray(fallbackRoots) ? fallbackRoots : []).forEach(function (candidate) {
+      if (candidate && candidates.indexOf(candidate) === -1) candidates.push(candidate);
+    });
+    for (const candidate of candidates) {
+      if (!probeRoot(candidate)) continue;
+      if (candidate !== root) migrateStorage(root, candidate);
+      activeRoot = candidate;
+      installedRoot = path.join(activeRoot, 'installed');
+      registryPath = path.join(activeRoot, 'registry.json');
+      storageReady = true;
+      return;
+    }
+    fail('Не удалось найти доступную для записи папку плагинов.');
   }
   function readRegistry() {
     ensureStorage();
@@ -432,6 +501,7 @@ function createPluginService(root) {
     return summary(manifest.id, registry);
   }
   function setEnabled(id, enabled) {
+    ensureStorage();
     if (!fs.existsSync(pluginDir(id))) fail('Плагин не найден.');
     const registry = readRegistry();
     const previous = isPlainObject(registry.plugins[id]) ? registry.plugins[id] : {};
@@ -440,6 +510,7 @@ function createPluginService(root) {
     return summary(id, registry);
   }
   function remove(id) {
+    ensureStorage();
     const directory = pluginDir(id);
     if (fs.existsSync(directory)) fs.rmSync(directory, { recursive: true, force: true });
     const registry = readRegistry();
@@ -448,6 +519,7 @@ function createPluginService(root) {
     return { id: id, removed: true };
   }
   function saveSettings(id, settings) {
+    ensureStorage();
     const installed = readManifest(id);
     const registry = readRegistry();
     const previous = isPlainObject(registry.plugins[id]) ? registry.plugins[id] : {};
@@ -460,12 +532,25 @@ function createPluginService(root) {
   }
   function rootPath() {
     ensureStorage();
-    return root;
+    return activeRoot;
   }
   return { list: list, installArchive: installArchive, setEnabled: setEnabled, remove: remove, saveSettings: saveSettings, rootPath: rootPath };
 }
 function registerPluginHandlers(options) {
-  const service = createPluginService(path.join(options.app.getPath('userData'), 'plugins'));
+  const userData = options.app.getPath('userData');
+  let appData = '';
+  let home = '';
+  let temp = '';
+  try { appData = options.app.getPath('appData'); } catch (error) {}
+  try { home = options.app.getPath('home'); } catch (error) {}
+  try { temp = options.app.getPath('temp'); } catch (error) {}
+  const fallbackRoots = [];
+  if (process.platform === 'win32' && appData) fallbackRoots.push(path.join(path.dirname(appData), 'Local', 'YandexVibe', 'plugins'));
+  if (home) fallbackRoots.push(path.join(home, '.yandexvibe', 'plugins'));
+  if (temp) fallbackRoots.push(path.join(temp, 'YandexVibe', 'plugins'));
+  fallbackRoots.push(path.join(__dirname, '.yv-cache', 'plugins'));
+  fallbackRoots.push(path.join(process.cwd(), '.yv-cache', 'plugins'));
+  const service = createPluginService(path.join(userData, 'plugins'), fallbackRoots);
   options.ipcMain.handle('ym:plugins:list', async function () { return service.list(); });
   options.ipcMain.handle('ym:plugins:install', async function (event, payload) {
     const data = payload && typeof payload.dataBase64 === 'string' ? payload.dataBase64 : '';

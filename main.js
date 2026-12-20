@@ -5,6 +5,10 @@ const crypto = require('crypto');
 const updateCore = require('./update-core');
 
 try { app.setPath('userData', path.join(app.getPath('appData'), 'YandexMusicNeo')); } catch (error) {}
+if (!app.isPackaged) {
+  try { app.commandLine.appendSwitch('no-sandbox'); } catch (error) {}
+}
+try { app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required'); } catch (error) {}
 
 function updateRoot() { return path.join(app.getPath('userData'), 'updates'); }
 function pointerPath() { return path.join(updateRoot(), 'current.json'); }
@@ -79,7 +83,7 @@ function selectOverlay() {
 }
 
 let selected = null;
-try { selected = selectOverlay(); } catch (error) { selected = null; }
+try { selected = (process.env.YANDEXVIBE_DISABLE_OVERLAY === '1' || !app.isPackaged) ? null : selectOverlay(); } catch (error) { selected = null; }
 try {
   require(selected || path.join(__dirname, 'app-main.js'));
 } catch (error) {

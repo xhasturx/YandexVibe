@@ -26,7 +26,7 @@
       <div class='profile'><span class='avatar' id='profileAvatar'>Я</span><div><strong id='profileName'>Вайбик</strong><small id='accountStatus'>Яндекс ID</small></div></div>
     </header>
     <section class='view active' id='home'>
-      <div class='page-head'><div><h1>Главная</h1><p>Карточки и треки загружаются из Яндекс Музыки</p></div></div>
+      <div class='page-head'><div><h1>Главная</h1><p>Яндекс Музыка и SoundCloud в одном основном каталоге</p></div></div>
       <div class='chips'><button class='chip active'>Все</button><button class='chip wave-play'>Моя волна</button><button class='chip' data-goto='playlists'>Плейлисты</button><button class='chip' data-goto='favorites'>Любимое</button></div>
       
 <section class='wave-window wave-window-embedded is-open' id='waveWindow' aria-label='Моя волна'>
@@ -51,11 +51,11 @@
 </section>
 <div class='section-head'><h2>Подборки из Яндекс Музыки</h2><button class='link' data-goto='playlists'>Все плейлисты</button></div>
       <div class='cards' id='homeCards'></div>
-      <div class='section-head'><h2 id='homeTracksTitle'>Треки из Яндекс Музыки</h2><span class='muted'>Нажмите на трек, чтобы включить</span></div>
+      <div class='section-head'><h2 id='homeTracksTitle'>Основной каталог</h2><span class='muted'>Яндекс Музыка и SoundCloud · нажмите на трек, чтобы включить</span></div>
       <div class='tracks' id='trackList'></div>
     </section>
     <section class='view' id='search'>
-      <div class='page-head'><div><h1>Поиск</h1><p>Результаты поиска в каталоге Яндекс Музыки</p></div></div>
+      <div class='page-head'><div><h1>Поиск</h1><p>Треки Яндекс Музыки и SoundCloud вместе</p></div></div>
       <div id='searchResults'></div>
     </section>
     <section class='view' id='library'>
@@ -69,6 +69,13 @@
     <section class='view' id='playlists'>
       <div class='page-head'><div><h1>Плейлисты</h1><p>Личные плейлисты вашего аккаунта</p></div></div>
       <div class='cards' id='playlistCards'></div>
+    </section>
+    <section class='view' id='soundcloud'>
+      <div class='page-head'><div><h1>SoundCloud</h1><p>Каталог и поиск треков SoundCloud</p></div></div>
+      <div class='soundcloud-tools'><input id='soundcloudSearch' type='search' placeholder='Поиск в SoundCloud' aria-label='Поиск в SoundCloud'><button type='button' class='primary' id='soundcloudSearchBtn'>Найти</button></div>
+      <div class='chips soundcloud-chips'><button type='button' class='chip' data-sc-query='phonk'>Phonk</button><button type='button' class='chip' data-sc-query='electronic'>Electronic</button><button type='button' class='chip' data-sc-query='lofi'>Lo-fi</button><button type='button' class='chip' data-sc-query='hip hop'>Hip hop</button><button type='button' class='chip' data-sc-query='indie'>Indie</button></div>
+      <p class='muted soundcloud-status' id='soundcloudStatus' aria-live='polite'></p>
+      <div class='tracks' id='soundcloudList'></div>
     </section>
     <section class='view' id='collection'>
       <button class='ghost artist-back' id='collectionBack'>Назад</button>

@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "bootstrapVersion": 1,
   "electronVersion": "35.7.5",
-  "generatedAt": "2026-12-19T18:13:36.770Z",
+  "generatedAt": "2026-12-20T00:21:30.181Z",
   "files": [
     {
       "path": "app-main.js",
       "asset": "update-app-main.js",
-      "sha256": "2d0403ca72675c2fb1eb4eaa4b26f7838b483300f1788ca8362038dc508cfda4",
-      "size": 84769
+      "sha256": "e1318571a877b31e3b5b43c0c4d5a2441201652751c8ac12bcc499f58ff53c6f",
+      "size": 130602
     },
     {
       "path": "plugin-core.js",
       "asset": "update-plugin-core.js",
-      "sha256": "4a29e6cdb1e82f1a48970b30a29edb3c0a4b97a3097164bd3210f4a0bf108bb5",
-      "size": 25456
+      "sha256": "545956edc6c8728c3d637c82f90b5b8d0a8f756d89652615e7e1f90a284cac0e",
+      "size": 29449
     },
     {
       "path": "update-core.js",
@@ -26,32 +26,32 @@
     {
       "path": "preload.js",
       "asset": "update-preload.js",
-      "sha256": "8f835b8d6f64e5d52974830de890cf3d911cb3dffd8aa45a0d317dad1bae4880",
-      "size": 2542
+      "sha256": "eb1e1ee720dd2d00261eb7492d520133991d9a39ecb6a1b3887a49375f9d5ff2",
+      "size": 3360
     },
     {
       "path": "index.html",
       "asset": "update-index.html",
-      "sha256": "43f9811e37eeb398e74dd0ef03eeb16dc5be422d028486eb1a40a311753a338d",
-      "size": 33587
+      "sha256": "e18e62bd88635ec494c63361b00ab8e3c1abbe3f0622a515ba9104354e303101",
+      "size": 34599
     },
     {
       "path": "styles.css",
       "asset": "update-styles.css",
-      "sha256": "a4f1c0de80c9ff28cfe8531f6f76bcdffcf8672fd1fde14c5447ff156455c70e",
-      "size": 201995
+      "sha256": "efbedeaaa9677b3e31f5990be844e74548206c8d3466a406cc3b0ca682bf4656",
+      "size": 205097
     },
     {
       "path": "app.js",
       "asset": "update-app.js",
-      "sha256": "adf22e7fe88291a1cbfc14f9e523fcde8b7742f6874bb11214b05876238affff",
-      "size": 279941
+      "sha256": "9397c31c5c0fe866ed9b5a1d4d430e29aa8a85233526a6a822fc230654c26368",
+      "size": 297139
     },
     {
       "path": "asr_align.py",
       "asset": "update-asr_align.py",
-      "sha256": "ea073567ac66125cdbcc7079e62b46feebb7bcc44005bcc04197abfeb1606860",
-      "size": 7905
+      "sha256": "20855727819d43ae6e73ea970892b32c2911ee1f5ca7dfed5000b3bf62e21ef5",
+      "size": 11907
     }
   ]
 }

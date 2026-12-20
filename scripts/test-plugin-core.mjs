@@ -83,6 +83,14 @@ try {
   assert.strictEqual(service.list().length, 1);
   service.remove('test-plugin');
   assert.strictEqual(service.list().length, 0);
+  const blockedRoot = path.join(root, 'blocked-root');
+  fs.writeFileSync(blockedRoot, 'blocked');
+  const fallbackRoot = path.join(root, 'fallback-plugins');
+  const fallbackService = pluginCore.createPluginService(blockedRoot, [fallbackRoot]);
+  const fallbackInstalled = fallbackService.installArchive(archive, 'test-plugin.zip');
+  assert.strictEqual(fallbackInstalled.id, 'test-plugin');
+  assert.strictEqual(fallbackService.rootPath(), fallbackRoot);
+  assert.strictEqual(fallbackService.list().length, 1);
   assert.throws(function () {
     pluginCore.parseZip(makeZip([{ name: '../evil.txt', data: 'x' }]));
   }, /Путь файла в архиве/);

@@ -21,6 +21,7 @@ let lastUpdateCheckAt = 0;
 let lastUpdateResult = null;
 let mainWindow = null;
 registerPluginHandlers({ app: app, ipcMain: ipcMain, shell: shell });
+try { if (process.platform === 'win32') app.setAppUserModelId('ru.yandexvibe.app'); } catch (error) {}
 
 function updateRoot() { return path.join(app.getPath('userData'), 'updates'); }
 function updatePointerPath() { return path.join(updateRoot(), 'current.json'); }
@@ -773,13 +774,36 @@ function ensureStreamServer() {
       });
       try {
         const parsed = new URL(req.url, 'http://127.0.0.1');
+        if (parsed.pathname === '/cache') {
+          const name = path.basename(parsed.searchParams.get('f') || '');
+          const file = path.join(alignmentCacheDir(), name);
+          if (!name || !fs.existsSync(file)) { res.writeHead(404, cors); res.end(); return; }
+          const size = fs.statSync(file).size;
+          let start = 0;
+          let end = size - 1;
+          let status = 200;
+          const range = req.headers.range || '';
+          if (range.indexOf('bytes=') === 0) {
+            const parts = range.slice(6).split('-');
+            if (parts[0]) start = Math.max(0, Number(parts[0]) || 0);
+            if (parts[1]) end = Math.min(size - 1, Number(parts[1]) || end);
+            if (start > end) { res.writeHead(416, Object.assign({}, cors, { 'Content-Range': 'bytes */' + size })); res.end(); return; }
+            status = 206;
+          }
+          const out = Object.assign({}, cors, { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': 'no-store' });
+          if (status === 206) out['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size;
+          res.writeHead(status, out);
+          if (req.method === 'HEAD') { res.end(); return; }
+          fs.createReadStream(file, { start: start, end: end }).pipe(res);
+          return;
+        }
         if (parsed.pathname !== '/stream') {
           res.writeHead(404, cors);
           res.end();
           return;
         }
         const targetUrl = new URL(parsed.searchParams.get('u') || '');
-        if (targetUrl.protocol !== 'https:' || !/(^|\.)yandex\.(net|ru)$/.test(targetUrl.hostname)) {
+        if (targetUrl.protocol !== 'https:' || !/(^|\.)(yandex\.(net|ru)|sndcdn\.com|soundcloud\.(com|cloud))$/.test(targetUrl.hostname)) {
           res.writeHead(403, cors);
           res.end();
           return;
@@ -798,6 +822,22 @@ function ensureStreamServer() {
           const value = upstream.headers.get(name);
           if (value) out[name] = value;
         });
+        const upstreamType = upstream.headers.get('content-type') || '';
+        if (upstream.ok && (upstreamType.indexOf('mpegurl') !== -1 || targetUrl.pathname.indexOf('.m3u8') !== -1)) {
+          const playlist = await upstream.text();
+          const proxied = function (value) { return 'http://127.0.0.1:' + streamPort + '/stream?u=' + encodeURIComponent(new URL(value, upstream.url).toString()); };
+          const rewritten = playlist.split(String.fromCharCode(10)).map(function (line) {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.charAt(0) === '#') return line.replace(/URI="([^"]+)"/, function (match, uri) { return 'URI="' + proxied(uri) + '"'; });
+            return proxied(trimmed);
+          }).join(String.fromCharCode(10));
+          out['content-type'] = 'application/vnd.apple.mpegurl';
+          delete out['content-length'];
+          res.writeHead(upstream.status, out);
+          res.end(req.method === 'HEAD' ? '' : rewritten);
+          return;
+        }
         res.writeHead(upstream.status, out);
         if (req.method === 'HEAD' || !upstream.body) {
           res.end();
@@ -872,8 +912,93 @@ async function getDirectStreamUrl(token, trackId) {
   return directUrl;
 }
 
+let soundcloudClientIdValue = '';
+let soundcloudClientIdAt = 0;
+class BoundedMap extends Map { constructor(limit) { super(); this.limit = Math.max(1, Number(limit) || 1); } set(key, value) { if (this.has(key)) this.delete(key); super.set(key, value); while (this.size > this.limit) this.delete(this.keys().next().value); return this; } }
+const soundcloudTrackCache = new BoundedMap(300);
+async function soundcloudClientId(force) {
+  if (!force && soundcloudClientIdValue && Date.now() - soundcloudClientIdAt < 21600000) return soundcloudClientIdValue;
+  const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json,text/html' };
+  const page = await fetch('https://soundcloud.com/discover', { headers: headers });
+  if (!page.ok) throw new Error('SoundCloud недоступен');
+  const html = await page.text();
+  const scripts = html.split('https://a-v2.sndcdn.com/assets/').slice(1).map(function (part) { return 'https://a-v2.sndcdn.com/assets/' + part.split(String.fromCharCode(34))[0].split(String.fromCharCode(39))[0].split(' ')[0]; }).filter(function (url) { return url.slice(-3) === '.js'; });
+  for (const script of scripts.slice().reverse()) {
+    const response = await fetch(script, { headers: headers });
+    if (!response.ok) continue;
+    const js = await response.text();
+    const match = (function () { let pos = js.indexOf('client_id'); while (pos !== -1) { const tail = js.slice(pos + 9, pos + 90); const token = tail.split(/[^A-Za-z0-9]+/).filter(function (part) { return part.length >= 20; })[0]; if (token) return [token, token]; pos = js.indexOf('client_id', pos + 9); } return null; })();
+    if (match) { soundcloudClientIdValue = match[1]; soundcloudClientIdAt = Date.now(); return soundcloudClientIdValue; }
+  }
+  throw new Error('SoundCloud не отдал ключ каталога');
+}
+async function soundcloudJson(pathValue, params, retry) {
+  const clientId = await soundcloudClientId(false);
+  const url = new URL('https://api-v2.soundcloud.com' + pathValue);
+  Object.keys(params || {}).forEach(function (key) { url.searchParams.set(key, String(params[key])); });
+  url.searchParams.set('client_id', clientId);
+  const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
+  if ((response.status === 401 || response.status === 403) && retry !== false) { await soundcloudClientId(true); return soundcloudJson(pathValue, params, false); }
+  if (!response.ok) throw new Error('SoundCloud вернул ошибку ' + response.status);
+  return response.json();
+}
+function normalizeSoundCloudTrack(item) {
+  if (!item || !item.id || !item.title || item.streamable === false) return null;
+  if (item.policy && item.policy !== 'ALLOW') return null;
+  if (item.full_duration && item.duration && Number(item.duration) < Number(item.full_duration) - 5000) return null;
+  const transcodings = item.media && Array.isArray(item.media.transcodings) ? item.media.transcodings : [];
+  if (!transcodings.some(function (entry) { const protocol = entry.format && entry.format.protocol; return protocol === 'progressive' || protocol === 'hls'; })) return null;
+  const username = item.user && item.user.username ? item.user.username : 'SoundCloud';
+  soundcloudTrackCache.set(String(item.id), item);
+  return { id: 'sc:' + item.id, source: 'soundcloud', title: item.title, artist: username, artists: [{ id: null, name: username, cover: '' }], duration: Math.round((Number(item.duration) || 0) / 1000), tag: 'SoundCloud', cover: String(item.artwork_url || (item.user && item.user.avatar_url) || '').replace('-large.', '-t500x500.'), gradient: '--a:#ff5500;--b:#7c2d12', liked: false, fullId: null, permalink: item.permalink_url || '', progressive: transcodings.some(function (entry) { return entry.format && entry.format.protocol === 'progressive'; }), playbackCount: Number(item.playback_count) || 0 };
+}
+async function soundcloudCatalog(query) {
+  const queries = query ? [query] : ['phonk', 'electronic', 'lofi', 'hip hop', 'indie'];
+  const settled = await Promise.allSettled(queries.map(function (value) { return soundcloudJson('/search/tracks', { q: value, limit: 50, offset: 0, linked_partitioning: 1, app_locale: 'ru' }); }));
+  const seen = new Set();
+  const tracks = [];
+  settled.forEach(function (result) {
+    const collection = result.status === 'fulfilled' && result.value && Array.isArray(result.value.collection) ? result.value.collection : [];
+    collection.forEach(function (item) { const track = normalizeSoundCloudTrack(item); if (track && !seen.has(track.id)) { seen.add(track.id); tracks.push(track); } });
+  });
+  tracks.sort(function (a, b) { return Number(b.progressive) - Number(a.progressive) || b.playbackCount - a.playbackCount; });
+  return tracks.slice(0, 60);
+}
+async function soundcloudStreamUrls(trackId, permalink) {
+  const id = String(trackId || '').replace(/^sc:/, '');
+  let item = soundcloudTrackCache.get(id);
+  if (!item && permalink) item = await soundcloudJson('/resolve', { url: permalink });
+  if (!item && id) item = await soundcloudJson('/tracks/' + encodeURIComponent(id), {});
+  const transcodings = item && item.media && Array.isArray(item.media.transcodings) ? item.media.transcodings.filter(function (entry) { const protocol = entry.format && entry.format.protocol; return protocol === 'progressive' || protocol === 'hls'; }) : [];
+  transcodings.sort(function (a, b) {
+    function score(entry) { const protocol = entry.format && entry.format.protocol ? entry.format.protocol : ''; const mime = entry.format && entry.format.mime_type ? entry.format.mime_type : ''; if (protocol === 'progressive') return 0; if (protocol === 'hls' && mime.indexOf('mp4') !== -1) return 1; if (protocol === 'hls') return 2; return 3; }
+    return score(a) - score(b) || String(b.quality || '').localeCompare(String(a.quality || ''));
+  });
+  const urls = [];
+  for (const transcoding of transcodings) {
+    if (!transcoding.url) continue;
+    const separator = transcoding.url.indexOf('?') === -1 ? '?' : '&';
+    const response = await fetch(transcoding.url + separator + 'client_id=' + encodeURIComponent(await soundcloudClientId(false)), { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
+    if (!response.ok) continue;
+    const data = await response.json().catch(function () { return null; });
+    if (data && data.url && urls.indexOf(data.url) === -1) urls.push(data.url);
+  }
+  if (urls.length) return urls;
+  throw new Error('SoundCloud не отдал поток этого трека');
+}
+async function soundcloudStreamUrl(trackId, permalink) {
+  const urls = await soundcloudStreamUrls(trackId, permalink);
+  return urls[0];
+}
+ipcMain.handle('sc:catalog', async (event, payload) => soundcloudCatalog(payload && payload.query ? String(payload.query).trim() : ''));
 ipcMain.handle('ym:stream', async (event, payload) => {
-  if (!payload || !payload.token || !payload.trackId) throw new Error('Не указан трек');
+  if (!payload || !payload.trackId) throw new Error('Не указан трек');
+  if (payload.source === 'soundcloud' || String(payload.trackId).indexOf('sc:') === 0) {
+    const file = await downloadAudioForAlignment('', payload.trackId);
+    const port = await ensureStreamServer();
+    return 'http://127.0.0.1:' + port + '/cache?f=' + encodeURIComponent(path.basename(file));
+  }
+  if (!payload.token) throw new Error('Не указан трек');
   return proxyStreamUrl(await getDirectStreamUrl(payload.token, payload.trackId));
 });
 
@@ -1032,6 +1157,9 @@ function scoreGeniusCandidate(item, title, artists) {
       });
     }
   });
+  const titleRatio = foundTitle && wantedTitle ? Math.min(foundTitle.length, wantedTitle.length) / Math.max(foundTitle.length, wantedTitle.length) : 0;
+  if (foundTitle && wantedTitle && foundTitle !== wantedTitle && foundTitle.indexOf(wantedTitle) === -1 && wantedTitle.indexOf(foundTitle) === -1) score -= 180;
+  else if (titleRatio < 0.55) score -= 90;
   if (/remix|live|instrumental|karaoke|cover/.test(foundTitle) && !/remix|live|instrumental|karaoke|cover/.test(wantedTitle)) score -= 35;
   return score;
 }
@@ -1173,7 +1301,7 @@ async function fetchGeniusLyrics(title, artist) {
   const queries = Array.from(querySet);
   if (queries.length) await searchQuery(queries[0]);
   if (bestScore() < 175 && queries.length > 1) await Promise.all(queries.slice(1).map((query) => searchQuery(query)));
-  const ranked = Array.from(candidates.values()).filter((entry) => entry.score >= 70).sort((a, b) => b.score - a.score);
+  const ranked = Array.from(candidates.values()).filter((entry) => entry.score >= 140).sort((a, b) => b.score - a.score);
   for (const entry of ranked.slice(0, 5)) {
     const lyrics = await lyricsFromGeniusUrl(entry.item.url, entry.item.id);
     if (lyrics) return lyrics;
@@ -1234,7 +1362,7 @@ async function fetchLrclibLyrics(title, artist, duration) {
     if (item.syncedLyrics) score += 15;
     if (!best || score > best.score) best = { item: item, score: score };
   });
-  if (!best || best.score < 110) return null;
+  if (!best || best.score < 140) return null;
   if (best.item.syncedLyrics) return { text: best.item.syncedLyrics, synced: true };
   if (best.item.plainLyrics) return { text: best.item.plainLyrics, synced: false };
   return null;
@@ -1251,7 +1379,7 @@ async function yandexLyrics(token, trackId, format) {
   return response.text();
 }
 
-const lyricsCache = new Map();
+const lyricsCache = new BoundedMap(120);
 async function fetchShazamLyrics(title, artist) {
   const cleanTitle = cleanTitleForSearch(title);
   const artists = splitArtists(artist);
@@ -1270,7 +1398,7 @@ async function fetchShazamLyrics(title, artist) {
       const score = scoreGeniusCandidate({ title: track.title, artist_names: track.subtitle || '' }, title, artists);
       if (!best || score > best.score) best = { track: track, score: score };
     });
-    if (!best || best.score < 100) return '';
+  if (!best || best.score < 140) return '';
     const detailUrl = 'https://www.shazam.com/discovery/v5/ru-RU/RU/web/-/track/' + encodeURIComponent(best.track.key) + '?shazamapiversion=v3&video=v3';
     const detailResponse = await fetch(detailUrl, { headers: headers });
     if (!detailResponse.ok) return '';
@@ -1302,19 +1430,19 @@ async function fetchLyricsOvh(title, artist) {
 
 
 
-const lyricsAlignmentCache = new Map();
+const lyricsAlignmentCache = new BoundedMap(80);
 const lyricsAlignmentJobs = new Map();
 function hashLyricsText(text) {
   let hash = 2166136261;
   const value = String(text || '');
   for (let i = 0; i < value.length; i++) { hash ^= value.charCodeAt(i); hash = Math.imul(hash, 16777619); }
-  return 'v2-' + (hash >>> 0).toString(16);
+  return 'v3-' + (hash >>> 0).toString(16);
 }
 function formatLrcTime(seconds) {
   const value = Math.max(0, Number(seconds) || 0);
   const minutes = Math.floor(value / 60);
   const rest = value - minutes * 60;
-  return String(minutes).padStart(2, '0') + ':' + rest.toFixed(2).padStart(5, '0');
+  return String(minutes).padStart(2, '0') + ':' + rest.toFixed(3).padStart(6, '0');
 }
 function lrcStampSeconds(minutes, seconds, fraction) {
   return Number(minutes) * 60 + Number(seconds) + (fraction ? Number('0.' + fraction) : 0);
@@ -1397,23 +1525,33 @@ function wordSimilarity(a, b) {
 
 function alignWordWeight(word) {
   const clean = normalizeAlignWord(word);
+  if (!clean) return 0.04;
   return Math.pow(Math.max(1, clean.length), 0.72) + 0.55;
 }
-function alignSequences(lyricWords, asrWords) {
+function alignSequences(lyricWords, asrWords, expectedTimes, options) {
+  const strongTimePrior = Boolean(options && options.strongTimePrior);
   const n = lyricWords.length;
   const m = asrWords.length;
   const dp = [];
   const choice = [];
   const sims = [];
+  const simCache = new Map();
   for (let i = 0; i <= n; i++) { dp.push(new Float64Array(m + 1)); choice.push(new Int8Array(m + 1)); sims.push(new Float64Array(m + 1)); }
   for (let i = 1; i <= n; i++) { dp[i][0] = i * -0.42; choice[i][0] = 2; }
   for (let j = 1; j <= m; j++) { dp[0][j] = j * -0.22; choice[0][j] = 3; }
   for (let i = 1; i <= n; i++) {
     for (let j = 1; j <= m; j++) {
-      const sim = wordSimilarity(lyricWords[i - 1], asrWords[j - 1].word);
+      const cacheKey = lyricWords[i - 1] + String.fromCharCode(0) + asrWords[j - 1].word;
+      let sim = simCache.get(cacheKey);
+      if (sim === undefined) { sim = wordSimilarity(lyricWords[i - 1], asrWords[j - 1].word); simCache.set(cacheKey, sim); }
       sims[i][j] = sim;
       const probability = Number(asrWords[j - 1].probability);
-      const matchScore = sim >= 0.45 ? 1.7 * sim + 0.15 * (Number.isFinite(probability) ? probability : 0.5) : -1.1;
+      let matchScore = sim >= 0.45 ? 1.7 * sim + 0.15 * (Number.isFinite(probability) ? probability : 0.5) : -1.1;
+      const expected = expectedTimes ? Number(expectedTimes[i - 1]) : NaN;
+      if (sim >= 0.45 && Number.isFinite(expected)) {
+        const timeDiff = Math.abs((Number(asrWords[j - 1].start) || 0) - expected);
+        matchScore -= strongTimePrior ? Math.min(5, Math.pow(timeDiff / 3, 2)) : Math.min(2.4, timeDiff / 6);
+      }
       const diag = dp[i - 1][j - 1] + matchScore;
       const up = dp[i - 1][j] - 0.42;
       const left = dp[i][j - 1] - 0.22;
@@ -1444,13 +1582,68 @@ function distributeWords(words, start, end) {
   const spanTotal = Math.max(0.3, end - cursor);
   return words.map(function (word, index) {
     const span = spanTotal * weights[index] / total;
-    const item = { start: cursor, end: cursor + Math.max(0.08, span * 0.92) };
+    const item = { start: cursor, end: cursor + Math.max(0.08, span) };
     cursor += span;
     return item;
   });
 }
-function assignTimesFromMatches(lyricWords, matches, duration) {
-  const anchors = Array.from(matches.entries()).map(function (entry) { return { index: entry[0], start: entry[1].start, end: Math.max(entry[1].end, entry[1].start + 0.08) }; }).sort(function (a, b) { return a.index - b.index; });
+function selectAlignmentAnchors(rawAnchors, expectedTimes, options) {
+  if (!rawAnchors.length) return [];
+  const strongExpected = Boolean(options && options.strongTimePrior);
+  const diffs = [];
+  rawAnchors.forEach(function (anchor) {
+    const expected = expectedTimes ? Number(expectedTimes[anchor.index]) : NaN;
+    if (Number.isFinite(expected) && (anchor.sim || 0) >= 0.6) diffs.push(anchor.start - expected);
+  });
+  diffs.sort(function (a, b) { return a - b; });
+  const medianDiff = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 0;
+  function anchorScore(anchor) {
+    let score = 1.6 * (Number(anchor.sim) || 0.5);
+    const expected = expectedTimes ? Number(expectedTimes[anchor.index]) : NaN;
+    if (Number.isFinite(expected)) {
+      const deviation = Math.abs((anchor.start - expected) - medianDiff);
+      if (strongExpected) score -= Math.min(4, Math.pow(Math.max(0, deviation - 2.5) / 2.5, 2));
+      else score -= Math.min(2, Math.pow(Math.max(0, deviation - 5) / 5, 2));
+    }
+    return score;
+  }
+  const dp = new Array(rawAnchors.length).fill(-Infinity);
+  const previous = new Array(rawAnchors.length).fill(-1);
+  for (let i = 0; i < rawAnchors.length; i++) {
+    let best = anchorScore(rawAnchors[i]) - i * 0.04;
+    let bestPrevious = -1;
+    for (let j = 0; j < i; j++) {
+      const deltaIndex = rawAnchors[i].index - rawAnchors[j].index;
+      const deltaTime = rawAnchors[i].start - rawAnchors[j].start;
+      if (deltaIndex <= 0 || deltaTime < deltaIndex * 0.085) continue;
+      let candidate = dp[j] + anchorScore(rawAnchors[i]) - Math.max(0, i - j - 1) * 0.08;
+      const wordsPerSecond = deltaIndex / Math.max(deltaTime, 0.01);
+      if (wordsPerSecond > 7) candidate -= (wordsPerSecond - 7) * 0.35;
+      const expectedGap = deltaIndex * 0.34;
+      if (deltaTime > expectedGap + 10) candidate -= Math.min(1.2, (deltaTime - expectedGap - 10) / 20);
+      if (candidate > best) { best = candidate; bestPrevious = j; }
+    }
+    dp[i] = best;
+    previous[i] = bestPrevious;
+  }
+  let endIndex = 0;
+  let endScore = -Infinity;
+  for (let i = 0; i < rawAnchors.length; i++) {
+    const score = dp[i] - (rawAnchors.length - 1 - i) * 0.04;
+    if (score > endScore) { endScore = score; endIndex = i; }
+  }
+  const selected = [];
+  for (let i = endIndex; i >= 0; i = previous[i]) selected.push(rawAnchors[i]);
+  return selected.reverse();
+}
+function assignTimesFromMatches(lyricWords, matches, duration, expectedTimes, options) {
+  const rawAnchors = Array.from(matches.entries()).map(function (entry) { return { index: entry[0], start: entry[1].start, end: Math.max(entry[1].end, entry[1].start + 0.08), wordLength: normalizeAlignWord(lyricWords[entry[0]]).length, sim: Number(entry[1].sim) || 0 }; }).sort(function (a, b) { return a.index - b.index; });
+  rawAnchors.forEach(function (anchor) {
+    const maxDuration = Math.min(1.35, 0.32 + anchor.wordLength * 0.09);
+    anchor.end = Math.min(anchor.end, anchor.start + maxDuration);
+    if (anchor.end < anchor.start + 0.08) anchor.end = anchor.start + 0.08;
+  });
+  const anchors = selectAlignmentAnchors(rawAnchors, expectedTimes, options);
   if (!anchors.length) return null;
   const times = new Array(lyricWords.length);
   anchors.forEach(function (anchor) { times[anchor.index] = { start: anchor.start, end: anchor.end }; });
@@ -1465,21 +1658,32 @@ function assignTimesFromMatches(lyricWords, matches, duration) {
     const totalWeight = runWords.map(alignWordWeight).reduce(function (sum, value) { return sum + value; }, 0) || 1;
     let startTime;
     let endTime;
-    if (previous && next) { startTime = previous.end; endTime = next.start; if (endTime <= startTime) endTime = startTime + Math.max(0.3, totalWeight * 0.28); }
-    else if (next) { endTime = next.start; startTime = Math.max(0, endTime - Math.max(0.3, totalWeight * 0.32)); }
-    else if (previous) { startTime = previous.end; endTime = startTime + Math.max(0.3, totalWeight * 0.34); }
-    else { startTime = 0; endTime = Math.max(1, totalWeight * 0.34); }
+    const estimated = Math.max(0.25, totalWeight * 0.12);
+    if (previous && next) {
+      startTime = Math.min(previous.end, previous.start + 0.48);
+      endTime = next.start;
+      if (endTime - startTime > estimated + 0.65) startTime = Math.max(startTime, endTime - estimated);
+      if (endTime <= startTime) endTime = startTime + estimated;
+    } else if (next) { endTime = next.start; startTime = Math.max(0, endTime - estimated); }
+    else if (previous) { startTime = Math.min(previous.end, previous.start + 0.48); endTime = startTime + estimated; }
+    else { startTime = 0; endTime = Math.max(1, estimated); }
     const runTimes = distributeWords(runWords, startTime, endTime);
     runTimes.forEach(function (item, offset) { times[i + offset] = item; });
     i = j;
   }
-  let previousEnd = 0;
+  let previousStart = -Infinity;
   times.forEach(function (item) {
-    if (item.start < previousEnd + 0.02) item.start = previousEnd + 0.02;
+    item.start = Math.max(0, item.start);
+    if (item.start < previousStart + 0.03) item.start = previousStart + 0.03;
     if (item.end < item.start + 0.08) item.end = item.start + 0.08;
     if (duration && item.end > duration) item.end = Math.max(item.start + 0.08, duration);
-    previousEnd = item.end;
+    previousStart = item.start;
   });
+  for (let index = times.length - 2; index >= 0; index--) {
+    const item = times[index];
+    const next = times[index + 1];
+    if (item.end > next.start) item.end = Math.max(item.start + 0.05, next.start);
+  }
   return times;
 }
 function cleanAlignWords(text) {
@@ -1492,7 +1696,7 @@ function parseLyricLinesForAlignment(text, synced) {
     const line = rawLine.trim();
     if (!line) return;
     const offsetMatch = line.match(/^\[offset:\s*([+-]?\d+)\]$/i);
-    if (offsetMatch) { offset = Number(offsetMatch[1]) / 1000; return; }
+    if (offsetMatch) { offset = -Number(offsetMatch[1]) / 1000; return; }
     if (synced) {
       const stampRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
       const stamps = [];
@@ -1502,7 +1706,7 @@ function parseLyricLinesForAlignment(text, synced) {
       const cleanText = line.replace(stampRe, '').replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim();
       if (!cleanText || /^\[[^\]]+\]$/.test(cleanText)) return;
       const words = cleanAlignWords(cleanText);
-      if (words.length) lines.push({ text: cleanText, start: stamps[0], words: words });
+      if (words.length) stamps.forEach(function (stamp) { lines.push({ text: cleanText, start: stamp, words: words }); });
       return;
     }
     if (/^\[[^\]]+\]$/.test(line)) return;
@@ -1510,6 +1714,7 @@ function parseLyricLinesForAlignment(text, synced) {
     const words = cleanAlignWords(line);
     if (words.length) lines.push({ text: line, start: null, words: words });
   });
+  if (synced) lines.sort(function (a, b) { return a.start - b.start; });
   const words = [];
   lines.forEach(function (line) { line.words.forEach(function (word) { words.push(word); }); });
   return { lines: lines, words: words };
@@ -1523,36 +1728,88 @@ function buildEnhancedLrc(lines, times) {
     return '[' + formatLrcTime(lineTimes[0].start) + ']' + body;
   }).join(String.fromCharCode(10));
 }
+function expectedLyricTimes(parsed, duration) {
+  const times = [];
+  if (!parsed || !parsed.lines) return times;
+  parsed.lines.forEach(function (line, lineIndex) {
+    const lineStart = Number(line.start);
+    const nextStart = lineIndex + 1 < parsed.lines.length ? Number(parsed.lines[lineIndex + 1].start) : NaN;
+    let span = Math.max(0.8, line.words.length / 2.4);
+    if (Number.isFinite(lineStart) && Number.isFinite(nextStart) && nextStart > lineStart) span = Math.min(span, nextStart - lineStart);
+    line.words.forEach(function (word, wordIndex) {
+      if (Number.isFinite(lineStart)) times.push(lineStart + span * wordIndex / Math.max(1, line.words.length));
+      else if (duration > 30) times.push(duration * times.length / Math.max(1, parsed.words.length));
+      else times.push(NaN);
+    });
+  });
+  return times;
+}
+function alignWithTimePrior(words, asrWords, expectedTimes, options) {
+  const strongTimePrior = Boolean(options && options.strongTimePrior);
+  const hasExpected = Boolean(expectedTimes && expectedTimes.some(function (value) { return Number.isFinite(Number(value)); }));
+  if (!hasExpected) return alignSequences(words, asrWords);
+  let firstWasConstrained = strongTimePrior;
+  let first = strongTimePrior ? alignSequences(words, asrWords, expectedTimes, options) : alignSequences(words, asrWords);
+  if (strongTimePrior && first.matched < 4) { first = alignSequences(words, asrWords); firstWasConstrained = false; }
+  if (first.matched < 4) return first;
+  const offsets = [];
+  first.matches.forEach(function (match, index) {
+    const expected = Number(expectedTimes[index]);
+    if (match.sim >= 0.68 && Number.isFinite(expected)) offsets.push(match.start - expected);
+  });
+  if (offsets.length < 4) return first;
+  offsets.sort(function (a, b) { return a - b; });
+  const median = offsets[Math.floor(offsets.length / 2)];
+  const inliers = offsets.filter(function (value) { return Math.abs(value - median) <= 2.5; });
+  if (inliers.length < 4 || inliers.length < offsets.length * 0.45) return first;
+  inliers.sort(function (a, b) { return a - b; });
+  const offsetLimit = strongTimePrior ? 8 : 20;
+  const offset = Math.max(-offsetLimit, Math.min(offsetLimit, inliers[Math.floor(inliers.length / 2)]));
+  if (strongTimePrior && firstWasConstrained && Math.abs(offset) < 0.35) return first;
+  const shifted = expectedTimes.map(function (value) { return Number.isFinite(Number(value)) ? Number(value) + offset : value; });
+  const second = alignSequences(words, asrWords, shifted, options);
+  const requiredRatio = strongTimePrior ? 0.85 : 0.72;
+  return second.matched >= Math.max(4, first.matched * requiredRatio) ? second : first;
+}
 function alignLyricsWithAsr(text, synced, asrWords, duration) {
   const parsed = parseLyricLinesForAlignment(text, synced);
-  const cleanAsr = (asrWords || []).filter(function (word) { return word && normalizeAlignWord(word.word) && Number.isFinite(Number(word.start)) && Number.isFinite(Number(word.end)); }).map(function (word) { return { word: String(word.word), start: Number(word.start), end: Math.max(Number(word.end), Number(word.start) + 0.05), probability: Number(word.probability) }; }).sort(function (a, b) { return a.start - b.start; });
+  const cleanAsr = (asrWords || []).filter(function (word) { return word && normalizeAlignWord(word.word) && Number.isFinite(Number(word.start)) && Number.isFinite(Number(word.end)); }).map(function (word) { const start = Math.max(0, Number(word.start) - 0.07); return { word: String(word.word), start: start, end: Math.max(start + 0.08, Number(word.end) - 0.03), probability: Number(word.probability) }; }).sort(function (a, b) { return a.start - b.start; });
   if (!parsed.words.length || cleanAsr.length < 4) return null;
   if (synced) {
+    const expectedTimes = expectedLyricTimes(parsed, duration);
+    const globalResult = alignWithTimePrior(parsed.words, cleanAsr, expectedTimes, { strongTimePrior: true });
+    const globalAverage = globalResult.matched ? globalResult.simSum / globalResult.matched : 0;
+    if (globalResult.matched >= Math.max(4, Math.ceil(parsed.words.length * 0.35)) && globalAverage >= 0.55) {
+      const globalTimes = assignTimesFromMatches(parsed.words, globalResult.matches, duration, expectedTimes, { strongTimePrior: true });
+      if (globalTimes) return { text: buildEnhancedLrc(parsed.lines, globalTimes), confidence: globalResult.matched / parsed.words.length, averageSimilarity: globalAverage };
+    }
     let times = [];
     let matchedTotal = 0;
     let simTotal = 0;
     parsed.lines.forEach(function (line, lineIndex) {
       const start = Number(line.start) || 0;
       const nextStart = lineIndex + 1 < parsed.lines.length ? Number(parsed.lines[lineIndex + 1].start) : (duration || start + Math.max(2, line.words.length * 0.4));
-      const windowWords = cleanAsr.filter(function (word) { return word.end >= start - 1.0 && word.start <= nextStart + 1.0; });
-      const result = alignSequences(line.words, windowWords);
+      const windowWords = cleanAsr.filter(function (word) { return word.end >= start - 0.55 && word.start <= nextStart + 0.35; });
+      const result = alignSequences(line.words, windowWords, line.words.map(function (word, wordIndex) { return start + Math.max(0.8, Math.min(nextStart - start, line.words.length / 2.4)) * wordIndex / Math.max(1, line.words.length); }));
       let lineTimes = null;
       if (result.matched >= Math.max(1, Math.ceil(line.words.length * 0.35))) lineTimes = assignTimesFromMatches(line.words, result.matches, duration);
-      if (!lineTimes) lineTimes = distributeWords(line.words, start, Math.max(start + 1, nextStart));
+      if (!lineTimes) lineTimes = distributeWords(line.words, start, Math.max(start + 0.8, Math.min(nextStart, start + Math.max(0.85, line.words.length / 2.65))));
       matchedTotal += result.matched;
       simTotal += result.simSum;
       times = times.concat(lineTimes);
     });
     const confidence = matchedTotal / parsed.words.length;
-    if (confidence < 0.22) return null;
-    let previousEnd = 0;
-    times.forEach(function (item) { if (item.start < previousEnd + 0.02) item.start = previousEnd + 0.02; if (item.end < item.start + 0.08) item.end = item.start + 0.08; previousEnd = item.end; });
+    if (confidence < 0.35) return null;
+    let previousStart = -Infinity;
+    times.forEach(function (item) { item.start = Math.max(0, item.start); if (item.start < previousStart + 0.03) item.start = previousStart + 0.03; if (item.end < item.start + 0.08) item.end = item.start + 0.08; previousStart = item.start; });
+    for (let index = times.length - 2; index >= 0; index--) { const item = times[index]; const next = times[index + 1]; if (item.end > next.start) item.end = Math.max(item.start + 0.03, next.start); }
     return { text: buildEnhancedLrc(parsed.lines, times), confidence: confidence, averageSimilarity: matchedTotal ? simTotal / matchedTotal : 0 };
   }
-  const result = alignSequences(parsed.words, cleanAsr);
+  const expectedTimes = expectedLyricTimes(parsed, duration);
+  const result = alignWithTimePrior(parsed.words, cleanAsr, expectedTimes);
   const averageSimilarity = result.matched ? result.simSum / result.matched : 0;
   if (result.matched < Math.max(4, parsed.words.length * 0.30) || averageSimilarity < 0.55) return null;
-  const times = assignTimesFromMatches(parsed.words, result.matches, duration);
+  const times = assignTimesFromMatches(parsed.words, result.matches, duration, expectedTimes);
   if (!times) return null;
   return { text: buildEnhancedLrc(parsed.lines, times), confidence: result.matched / parsed.words.length, averageSimilarity: averageSimilarity };
 }
@@ -1564,8 +1821,16 @@ function buildWhisperLrc(words) {
     if (Number.isFinite(probability) && probability > 0 && probability < 0.005) return false;
     return Number.isFinite(Number(word.start)) && Number.isFinite(Number(word.end));
   }).map(function (word) {
-    return { word: String(word.word).trim(), start: Math.max(0, Number(word.start)), end: Math.max(Number(word.end), Number(word.start) + 0.05) };
+    const start = Math.max(0, Number(word.start) - 0.07); return { word: String(word.word).trim(), start: start, end: Math.max(start + 0.08, Number(word.end) - 0.03) };
   }).sort(function (a, b) { return a.start - b.start; });
+  for (let index = 0; index < clean.length; index++) {
+    const word = clean[index];
+    const previous = clean[index - 1];
+    if (previous && word.start < previous.start + 0.04) word.start = previous.start + 0.04;
+    const maxDuration = Math.min(2.2, Math.max(0.55, 0.38 + word.word.length * 0.11));
+    word.end = Math.min(Math.max(word.end, word.start + 0.04), word.start + maxDuration);
+    if (previous && previous.end > word.start) previous.end = Math.max(previous.start + 0.04, word.start);
+  }
   if (clean.length < 4) return '';
   const lines = [];
   let line = [];
@@ -1582,16 +1847,118 @@ function buildWhisperLrc(words) {
     return '[' + formatLrcTime(lineWords[0].start) + ']' + body;
   }).join(String.fromCharCode(10));
 }
+let alignmentCacheDirValue = '';
 function alignmentCacheDir() {
-  const dir = path.join(app.getPath('userData'), 'lyrics-align-cache');
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+  if (alignmentCacheDirValue) { try { fs.mkdirSync(alignmentCacheDirValue, { recursive: true }); } catch (error) {} return alignmentCacheDirValue; }
+  const candidates = [path.join(app.getPath('userData'), 'lyrics-align-cache'), path.join(require('os').tmpdir(), 'YandexVibe', 'lyrics-align-cache'), path.join(__dirname, '.yv-cache', 'lyrics-align-cache'), path.join(process.cwd(), '.yv-cache', 'lyrics-align-cache')];
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const testFile = path.join(dir, '.write-test');
+      fs.writeFileSync(testFile, 'ok');
+      fs.rmSync(testFile, { force: true });
+      alignmentCacheDirValue = dir;
+      return dir;
+    } catch (error) {}
+  }
+  alignmentCacheDirValue = candidates[candidates.length - 1];
+  return alignmentCacheDirValue;
 }
+async function fetchSoundCloudBuffer(url) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(function () { controller.abort(); }, 30000);
+    try {
+      const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': '*/*', 'Referer': 'https://soundcloud.com/' }, signal: controller.signal });
+      if (!response.ok) throw new Error('SoundCloud HTTP ' + response.status);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 500 * (attempt + 1)); });
+    } finally { clearTimeout(timer); }
+  }
+  throw lastError || new Error('SoundCloud download failed');
+}
+async function downloadSoundCloudHlsToMp3(direct, file) {
+  const playlist = (await fetchSoundCloudBuffer(direct)).toString('utf8');
+  const lines = playlist.split(String.fromCharCode(10)).map(function (line) { return line.trim(); }).filter(Boolean);
+  if (playlist.indexOf('#EXT-X-STREAM-INF') !== -1) {
+    const variant = lines.find(function (line) { return line.charAt(0) !== '#'; });
+    if (!variant) throw new Error('SoundCloud playlist has no variant');
+    return downloadSoundCloudHlsToMp3(new URL(variant, direct).toString(), file);
+  }
+  const urls = [];
+  lines.forEach(function (line) {
+    if (line.indexOf('#EXT-X-MAP:') === 0) {
+      const marker = 'URI="';
+      const start = line.indexOf(marker);
+      if (start !== -1) { const end = line.indexOf('"', start + marker.length); if (end !== -1) urls.push(new URL(line.slice(start + marker.length, end), direct).toString()); }
+    } else if (line.charAt(0) !== '#') urls.push(new URL(line, direct).toString());
+  });
+  if (!urls.length) throw new Error('SoundCloud playlist has no segments');
+  const buffers = new Array(urls.length);
+  for (let start = 0; start < urls.length; start += 4) {
+    const batch = urls.slice(start, start + 4);
+    const parts = await Promise.all(batch.map(function (url) { return fetchSoundCloudBuffer(url); }));
+    parts.forEach(function (part, index) { buffers[start + index] = part; });
+  }
+  const inputFile = file + '.input';
+  const tempFile = file + '.part.mp3';
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch (error) {}
+  fs.writeFileSync(inputFile, Buffer.concat(buffers));
+  try {
+    await new Promise(function (resolve, reject) {
+      const child = spawn('ffmpeg', ['-y', '-v', 'error', '-i', inputFile, '-vn', '-ac', '2', '-ar', '44100', '-codec:a', 'libmp3lame', '-b:a', '192k', tempFile], { windowsHide: true, stdio: 'ignore' });
+      let stderr = '';
+      if (child.stderr) child.stderr.on('data', function (data) { stderr += data; if (stderr.length > 2000) stderr = stderr.slice(-2000); });
+      child.on('error', reject);
+      child.on('close', function (code) {
+        if (code === 0) { try { fs.rmSync(file, { force: true }); fs.renameSync(tempFile, file); resolve(); } catch (error) { reject(error); } }
+        else reject(new Error('ffmpeg local SoundCloud ' + stderr.trim().slice(-300)));
+      });
+    });
+  } finally {
+    try { fs.rmSync(inputFile, { force: true }); } catch (error) {}
+    try { fs.rmSync(tempFile, { force: true }); } catch (error) {}
+  }
+}
+const audioDownloadJobs = new Map();
 async function downloadAudioForAlignment(token, trackId) {
+  const key = String(trackId);
+  if (!audioDownloadJobs.has(key)) {
+    const job = downloadAudioForAlignmentInner(token, trackId).finally(function () { audioDownloadJobs.delete(key); });
+    audioDownloadJobs.set(key, job);
+  }
+  return audioDownloadJobs.get(key);
+}
+async function downloadAudioForAlignmentInner(token, trackId) {
   const dir = alignmentCacheDir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (error) {}
   const safeId = String(trackId).replace(/[^a-z0-9_-]/gi, '_');
   const file = path.join(dir, safeId + '.mp3');
   if (fs.existsSync(file) && fs.statSync(file).size > 100000) return file;
+  if (String(trackId).indexOf('sc:') === 0) {
+    const directUrls = await soundcloudStreamUrls(trackId, '');
+    let lastError = null;
+    for (const direct of directUrls) {
+      try {
+        if (direct.indexOf('.m3u8') !== -1) {
+          await downloadSoundCloudHlsToMp3(direct, file);
+        } else {
+          const response = await fetch(direct, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36' } });
+          if (!response.ok) throw new Error('Не удалось скачать аудио SoundCloud');
+          fs.writeFileSync(file, Buffer.from(await response.arrayBuffer()));
+        }
+        if (fs.existsSync(file) && fs.statSync(file).size > 100000) return file;
+        throw new Error('Аудио SoundCloud слишком маленькое');
+      } catch (error) {
+        lastError = error;
+        try { fs.rmSync(file, { force: true }); } catch (cleanupError) {}
+      }
+    }
+    throw lastError || new Error('SoundCloud не отдал поток этого трека');
+  }
   const direct = await getDirectStreamUrl(token, trackId);
   const response = await fetch(direct, { headers: { 'User-Agent': 'YandexVibe/0.2 (desktop music client)' } });
   if (!response.ok) throw new Error('Не удалось скачать аудио для синхронизации');
@@ -1603,9 +1970,50 @@ async function downloadAudioForAlignment(token, trackId) {
 function asrScriptPath() {
   return effectiveFilePath('asr_align.py');
 }
+function findWindowsExecutable(name) {
+  if (process.platform !== 'win32') return name;
+  const extensions = path.extname(name) ? [''] : ['.exe', '.cmd', '.bat', ''];
+  const directories = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, name + extension);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+function pythonCommandCandidates() {
+  const raw = [];
+  function add(command, args) {
+    if (command && !raw.some(function (item) { return item[0] === command; })) raw.push([command, args || []]);
+  }
+  const configured = process.env.YANDEXVIBE_PYTHON || '';
+  if (configured) {
+    if (/python(\.exe)?$/i.test(configured)) add(configured.replace(/python(\.exe)?$/i, 'pythonw$1'), []);
+    add(configured, []);
+  }
+  add('pythonw', []);
+  add('pyw', ['-3']);
+  add('C:/Users/user/AppData/Local/Programs/Python/Python311/pythonw.exe', []);
+  add('python', []);
+  add('py', ['-3']);
+  add('C:/Users/user/AppData/Local/Programs/Python/Python311/python.exe', []);
+  const resolved = [];
+  raw.forEach(function (candidate) {
+    const command = candidate[0].indexOf('/') !== -1 || candidate[0].indexOf(String.fromCharCode(92)) !== -1 ? (fs.existsSync(candidate[0]) ? candidate[0] : '') : findWindowsExecutable(candidate[0]);
+    if (command && !resolved.some(function (item) { return item[0] === command; })) resolved.push([command, candidate[1]]);
+  });
+  return resolved.length ? resolved : raw;
+}
+let asrProcessQueue = Promise.resolve();
 function runProcess(command, args, timeoutMs) {
+  const job = asrProcessQueue.then(function () { return runProcessNow(command, args, timeoutMs); });
+  asrProcessQueue = job.catch(function () {});
+  return job;
+}
+function runProcessNow(command, args, timeoutMs) {
   return new Promise(function (resolve, reject) {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(function () { try { child.kill(); } catch (error) {} reject(new Error('ASR timeout')); }, timeoutMs);
@@ -1628,7 +2036,7 @@ async function runWhisperTranscription(audioFile, language) {
   const dir = alignmentCacheDir();
   const model = process.env.YANDEXVIBE_ASR_MODEL || 'auto';
   const size = fs.existsSync(audioFile) ? fs.statSync(audioFile).size : 0;
-  const outFile = path.join(dir, 'asr-v4-' + model + '-' + (language || 'auto') + '-' + hashLyricsText(audioFile + ':' + size) + '.json');
+  const outFile = path.join(dir, 'asr-v5-' + model + '-' + (language || 'auto') + '-' + hashLyricsText(audioFile + ':' + size) + '.json');
   if (fs.existsSync(outFile)) {
     try {
       const cached = JSON.parse(fs.readFileSync(outFile, 'utf8'));
@@ -1636,9 +2044,7 @@ async function runWhisperTranscription(audioFile, language) {
     } catch (error) {}
   }
   const script = asrScriptPath();
-  const candidates = [];
-  if (process.env.YANDEXVIBE_PYTHON) candidates.push([process.env.YANDEXVIBE_PYTHON, []]);
-  candidates.push(['python', []], ['py', ['-3']], ['C:/Users/user/AppData/Local/Programs/Python/Python311/python.exe', []]);
+  const candidates = pythonCommandCandidates();
   let lastError = null;
   for (const candidate of candidates) {
     try {
@@ -1672,22 +2078,324 @@ async function alignExternalLyrics(payload, result) {
 }
 function shouldAlignLyrics(result) {
   if (!result || !result.text || result.wordSynced) return false;
-  if (result.source === 'yandex' && result.synced) return false;
   return ['lrclib', 'genius', 'shazam', 'lyricsovh', 'yandex'].indexOf(result.source) !== -1;
 }
 function scheduleLyricsAlignment(event, payload, result, cacheKey) {
   const alignKey = String(payload.trackId) + ':' + hashLyricsText(result.text);
   const cached = lyricsAlignmentCache.get(alignKey);
   if (cached) { lyricsCache.set(cacheKey, cached); return cached; }
-  alignExternalLyrics(payload, result).then(function (enhanced) {
-    if (enhanced) {
-      lyricsCache.set(cacheKey, enhanced);
-      if (event.sender && !event.sender.isDestroyed()) event.sender.send('ym:lyrics:aligned', { trackId: payload.trackId, text: enhanced.text, source: enhanced.source, synced: true, wordSynced: true });
-    } else if (event.sender && !event.sender.isDestroyed()) event.sender.send('ym:lyrics:aligned', { trackId: payload.trackId, failed: true });
-  }).catch(function () {
-    if (event.sender && !event.sender.isDestroyed()) event.sender.send('ym:lyrics:aligned', { trackId: payload.trackId, failed: true });
-  });
+  attachStreamingAlignment(event, payload, result, cacheKey);
   return Object.assign({}, result, { aligning: true });
+}
+
+const streamingAlignmentSessions = new Map();
+const completedStreamingAlignments = new BoundedMap(80);
+let latestLyricsTrackId = '';
+const asrStreamState = { child: null, buffer: '', seq: 0, pending: new Map() };
+function stopAsrStream() {
+  const pending = Array.from(asrStreamState.pending.values());
+  asrStreamState.pending.clear();
+  pending.forEach(function (entry) { clearTimeout(entry.timer); entry.reject(new Error('ASR stream restarted')); });
+  if (asrStreamState.child) { try { asrStreamState.child.kill(); } catch (error) {} }
+  asrStreamState.child = null;
+  asrStreamState.buffer = '';
+}
+function ensureAsrStream() {
+  if (asrStreamState.child && !asrStreamState.child.killed) return asrStreamState.child;
+  const candidate = pythonCommandCandidates()[0] || ['python', []];
+  const child = spawn(candidate[0], candidate[1].concat([asrScriptPath(), '--stream']), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  asrStreamState.child = child;
+  asrStreamState.buffer = '';
+  child.stdout.on('data', function (data) {
+    asrStreamState.buffer += data.toString('utf8');
+    let index = asrStreamState.buffer.indexOf(String.fromCharCode(10));
+    while (index !== -1) {
+      const line = asrStreamState.buffer.slice(0, index).trim();
+      asrStreamState.buffer = asrStreamState.buffer.slice(index + 1);
+      if (line) {
+        try {
+          const response = JSON.parse(line);
+          const entry = asrStreamState.pending.get(response.id);
+          if (entry) {
+            asrStreamState.pending.delete(response.id);
+            clearTimeout(entry.timer);
+            if (response.error) entry.reject(new Error(response.error)); else entry.resolve(response);
+          }
+        } catch (error) {}
+      }
+      index = asrStreamState.buffer.indexOf(String.fromCharCode(10));
+    }
+  });
+  child.stderr.on('data', function () {});
+  child.on('error', function () { if (asrStreamState.child === child) stopAsrStream(); });
+  child.on('close', function () { if (asrStreamState.child === child) stopAsrStream(); });
+  if (child.stdin) child.stdin.on('error', function () {});
+  return child;
+}
+function requestAsrWindowNow(audioFile, start, end, language, prompt) {
+  const child = ensureAsrStream();
+  const id = ++asrStreamState.seq;
+  return new Promise(function (resolve, reject) {
+    const timer = setTimeout(function () { asrStreamState.pending.delete(id); stopAsrStream(); reject(new Error('ASR window timeout')); }, 90000);
+    asrStreamState.pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+    try {
+      child.stdin.write(JSON.stringify({ id: id, audio: audioFile, start: start, end: end, language: language || 'auto', prompt: prompt || '' }) + String.fromCharCode(10));
+    } catch (error) {
+      asrStreamState.pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
+  });
+}
+let asrRequestChain = Promise.resolve();
+function requestAsrWindow(audioFile, start, end, language, prompt, isCancelled) {
+  const run = function () {
+    if (isCancelled && isCancelled()) throw new Error('ASR window cancelled');
+    return requestAsrWindowNow(audioFile, start, end, language, prompt);
+  };
+  const result = asrRequestChain.then(run, run);
+  asrRequestChain = result.catch(function () {});
+  return result;
+}
+function sendStreamingPayload(session, payload) {
+  if (!session || session.cancelled || !session.event || !session.event.sender || session.event.sender.isDestroyed()) return;
+  session.event.sender.send('ym:lyrics:aligned', payload);
+}
+function streamingPrompt(session, start) {
+  return '';
+}
+function mergeStreamingWords(session, words, windowStart, windowEnd, duration) {
+  (words || []).forEach(function (word) {
+    const normalized = normalizeAlignWord(word && word.word);
+    if (!normalized) return;
+    const start = Number(word.start) || 0;
+    const end = Math.max(start + 0.05, Number(word.end) || start + 0.2);
+    const coreStart = Number.isFinite(windowStart) && windowStart > 0 ? windowStart + 1.5 : 0;
+    const coreEnd = Number.isFinite(windowStart) && Number.isFinite(windowEnd) && (!duration || windowEnd < duration - 0.5) ? windowStart + 9.5 : Infinity;
+    if (start < coreStart - 0.05 || start >= coreEnd) return;
+    const probability = Number(word.probability) || 0;
+    if (probability > 0 && probability < 0.03) return;
+    const existing = session.asrWords.filter(function (item) { return item._windowStart !== windowStart && item._norm === normalized && Math.abs(item.start - start) < 0.9; }).sort(function (a, b) { return Math.abs(a.start - start) - Math.abs(b.start - start); })[0];
+    if (existing) {
+      if (probability > (existing.probability || 0)) { existing.word = String(word.word).trim(); existing.start = start; existing.end = end; existing.probability = probability; existing._windowStart = windowStart; }
+      return;
+    }
+    session.asrWords.push({ word: String(word.word).trim(), start: start, end: end, probability: probability, _norm: normalized, _windowStart: windowStart });
+  });
+  session.asrWords.sort(function (a, b) { return a.start - b.start; });
+}
+function sendStreamingPartial(session, coveredUntil) {
+  if (!session || session.cancelled || !session.result) return;
+  session.coveredUntil = Math.max(session.coveredUntil || 0, coveredUntil || 0);
+  if (!session.result.text) {
+    const text = buildWhisperLrc(session.asrWords);
+    if (text) { session.partialSent = true; sendStreamingPayload(session, { trackId: session.payload.trackId, text: text, source: 'whisper', partialText: true, coveredUntil: session.coveredUntil, confidence: 1 }); }
+    return;
+  }
+  if (!session.flat || !session.flat.length) return;
+  const cleanAsr = session.asrWords.map(function (word) {
+    const start = Math.max(0, word.start - 0.07);
+    return { word: word.word, start: start, end: Math.max(start + 0.08, word.end - 0.03), probability: word.probability };
+  }).sort(function (a, b) { return a.start - b.start; });
+  if (cleanAsr.length < 3) return;
+  let contiguousWindows = 0;
+  while (session.done && session.done.has(contiguousWindows)) contiguousWindows++;
+  const contiguousUntil = contiguousWindows ? contiguousWindows * 8 + 3 : Math.max(coveredUntil || 0, session.coveredUntil || 0);
+  let limit = session.flat.length;
+  if (session.duration > 30) limit = Math.min(limit, Math.ceil(session.flat.length * (contiguousUntil + 8) / session.duration) + 30);
+  const flat = session.flat.slice(0, Math.max(10, limit));
+  const lyricWords = flat.map(function (item) { return item.text; });
+  const expectedTimes = flat.map(function (item) { return item.expected; });
+  const alignOptions = { strongTimePrior: Boolean(session.result && session.result.synced) };
+  const aligned = alignWithTimePrior(lyricWords, cleanAsr, expectedTimes, alignOptions);
+  const requiredMatches = Math.max(6, Math.min(Math.ceil(flat.length * 0.3), Math.ceil(cleanAsr.length * 0.35)));
+  if (aligned.matched < requiredMatches || aligned.simSum / Math.max(1, aligned.matched) < 0.58) return;
+  const times = assignTimesFromMatches(lyricWords, aligned.matches, session.duration || 0, expectedTimes, alignOptions);
+  if (!times) return;
+  const matchedIndices = Array.from(aligned.matches.keys()).sort(function (a, b) { return a - b; });
+  const indexSet = new Set(matchedIndices);
+  for (let i = 0; i + 1 < matchedIndices.length; i++) {
+    const first = matchedIndices[i];
+    const second = matchedIndices[i + 1];
+    if (second - first <= 4 && times[second].start - times[first].start <= 6) {
+      for (let index = first + 1; index < second; index++) indexSet.add(index);
+    }
+  }
+  const indices = Array.from(indexSet).sort(function (a, b) { return a - b; });
+  const wordTimes = indices.map(function (i) { return { line: flat[i].line, word: flat[i].word, start: times[i].start, end: times[i].end }; });
+  session.partialSent = true;
+  sendStreamingPayload(session, { trackId: session.payload.trackId, partial: true, wordTimes: wordTimes, coveredUntil: contiguousWindows ? contiguousUntil : 0, confidence: aligned.matched / session.flat.length });
+}
+function buildPartialEnhanced(session) {
+  if (!session || !session.result || !session.result.text || !session.flat || !session.flat.length || !session.asrWords || session.asrWords.length < 3) return null;
+  const cleanAsr = session.asrWords.map(function (word) { const start = Math.max(0, word.start - 0.07); return { word: word.word, start: start, end: Math.max(start + 0.08, word.end - 0.03), probability: word.probability }; }).sort(function (a, b) { return a.start - b.start; });
+  const lyricWords = session.flat.map(function (item) { return item.text; });
+  const expectedTimes = session.flat.map(function (item) { return item.expected; });
+  const alignOptions = { strongTimePrior: Boolean(session.result && session.result.synced) };
+  const aligned = alignWithTimePrior(lyricWords, cleanAsr, expectedTimes, alignOptions);
+  if (aligned.matched < Math.max(8, Math.ceil(lyricWords.length * 0.35)) || aligned.simSum / Math.max(1, aligned.matched) < 0.55) return null;
+  const times = assignTimesFromMatches(lyricWords, aligned.matches, session.duration || 0, expectedTimes, alignOptions);
+  if (!times) return null;
+  return { text: buildEnhancedLrc(session.parsed.lines, times), source: session.result.source, synced: true, wordSynced: true, aligned: true, confidence: aligned.matched / session.flat.length };
+}
+async function fallbackStreamingSession(session) {
+  if (!session || session.cancelled || !session.result || session.fallbackTried) return;
+  session.fallbackTried = true;
+  try {
+    let enhanced = null;
+    stopAsrStream();
+    if (session.result.text) enhanced = await alignExternalLyrics(session.payload, session.result);
+    else {
+      const audioFile = session.audioFile || await downloadAudioForAlignment(session.payload.token, session.payload.trackId);
+      const transcription = await runWhisperTranscription(audioFile, 'auto');
+      const text = buildWhisperLrc(transcription.words);
+      if (text) enhanced = { text: text, source: 'whisper', synced: true, wordSynced: true, aligned: true, confidence: 1 };
+    }
+    if (!enhanced) throw new Error('alignment fallback empty');
+    completedStreamingAlignments.set(session.key, enhanced);
+    if (session.cacheKey) lyricsCache.set(session.cacheKey, enhanced);
+    sendStreamingPayload(session, { trackId: session.payload.trackId, text: enhanced.text, source: enhanced.source, synced: true, wordSynced: true, confidence: enhanced.confidence || 0 });
+  } catch (error) {
+    const partial = buildPartialEnhanced(session);
+    if (partial) {
+      completedStreamingAlignments.set(session.key, partial);
+      if (session.cacheKey) lyricsCache.set(session.cacheKey, partial);
+      sendStreamingPayload(session, { trackId: session.payload.trackId, text: partial.text, source: partial.source, synced: true, wordSynced: true, confidence: partial.confidence || 0 });
+    } else sendStreamingPayload(session, { trackId: session.payload.trackId, failed: true });
+  } finally {
+    streamingAlignmentSessions.delete(session.key);
+  }
+}
+async function finalizeStreamingSession(session) {
+  if (!session || session.cancelled || !session.result || session.finalizing) return;
+  session.finalizing = true;
+  try {
+    let enhanced = null;
+    if (session.result.text) {
+      const aligned = alignLyricsWithAsr(session.result.text, Boolean(session.result.synced), session.asrWords, session.duration || 0);
+      if (aligned) enhanced = { text: aligned.text, source: session.result.source, synced: true, wordSynced: true, aligned: true, confidence: aligned.confidence };
+      if (!enhanced) enhanced = buildPartialEnhanced(session);
+    } else {
+      const text = buildWhisperLrc(session.asrWords);
+      if (text) enhanced = { text: text, source: 'whisper', synced: true, wordSynced: true, aligned: true, confidence: 1 };
+    }
+    if (!enhanced) throw new Error('streaming alignment empty');
+    completedStreamingAlignments.set(session.key, enhanced);
+    if (session.cacheKey) lyricsCache.set(session.cacheKey, enhanced);
+    sendStreamingPayload(session, { trackId: session.payload.trackId, text: enhanced.text, source: enhanced.source, synced: true, wordSynced: true, confidence: enhanced.confidence || 0 });
+    streamingAlignmentSessions.delete(session.key);
+  } catch (error) {
+    session.finalizing = false;
+    await fallbackStreamingSession(session);
+  }
+}
+async function runStreamingSession(session) {
+  try {
+    session.audioFile = await downloadAudioForAlignment(session.payload.token, session.payload.trackId);
+    const step = 8;
+    const length = 11;
+    while (!session.cancelled) {
+      const duration = session.duration > 0 ? session.duration : 600;
+      const total = Math.max(1, Math.ceil(duration / step));
+      if (session.done.size >= total) break;
+      let preferred = Math.floor(Math.max(0, (session.currentTime || 0) - 2) / step);
+      preferred = Math.max(0, Math.min(total - 1, preferred));
+      let windowIndex = -1;
+      for (let i = preferred; i < total; i++) if (!session.done.has(i)) { windowIndex = i; break; }
+      if (windowIndex < 0) for (let i = 0; i < total; i++) if (!session.done.has(i)) { windowIndex = i; break; }
+      if (windowIndex < 0) break;
+      const start = windowIndex * step;
+      const end = Math.min(duration, start + length);
+      let response;
+      try { response = await requestAsrWindow(session.audioFile, start, end, session.language || 'auto', streamingPrompt(session, start), function () { return session.cancelled; }); }
+      catch (windowError) { if (session.cancelled) return; response = await requestAsrWindow(session.audioFile, start, end, session.language || 'auto', streamingPrompt(session, start), function () { return session.cancelled; }); }
+      if (session.cancelled) return;
+      if (Number(response.duration) > 0) session.duration = Number(response.duration);
+      if (response.language && session.language === 'auto' && Number(response.language_probability) >= 0.6) session.language = response.language;
+      mergeStreamingWords(session, response.words, start, end, session.duration || Number(response.duration) || 0);
+      session.done.add(windowIndex);
+      sendStreamingPartial(session, end);
+    }
+    session.finished = true;
+    if (session.result) await finalizeStreamingSession(session);
+  } catch (error) {
+    if (!session.cancelled) {
+      session.failed = true;
+      if (session.result) await fallbackStreamingSession(session);
+    }
+  }
+}
+function ensureStreamingSession(event, payload) {
+  const key = String(payload.trackId);
+  if (completedStreamingAlignments.has(key)) return null;
+  Array.from(streamingAlignmentSessions.values()).forEach(function (session) {
+    if (session.key !== key) { session.cancelled = true; streamingAlignmentSessions.delete(session.key); }
+  });
+  let session = streamingAlignmentSessions.get(key);
+  if (session && !session.cancelled) {
+    session.event = event;
+    session.payload = Object.assign({}, session.payload, payload);
+    if (Number(payload.currentTime) >= 0) session.currentTime = Number(payload.currentTime) || 0;
+    return session;
+  }
+  let duration = Number(payload.duration) || 0;
+  if (duration > 10000) duration = duration / 1000;
+  session = { key: key, event: event, payload: payload, result: null, cacheKey: '', currentTime: Number(payload.currentTime) || 0, duration: duration > 0 ? duration : 0, language: 'auto', asrWords: [], done: new Set(), coveredUntil: 0, cancelled: false, finished: false, failed: false, finalizing: false, fallbackTried: false, parsed: null, flat: [] };
+  streamingAlignmentSessions.set(key, session);
+  runStreamingSession(session);
+  return session;
+}
+function attachStreamingAlignment(event, payload, result, cacheKey) {
+  const key = String(payload.trackId);
+  if (latestLyricsTrackId && key !== latestLyricsTrackId) return;
+  const completed = completedStreamingAlignments.get(key);
+  if (completed) {
+    if (cacheKey) lyricsCache.set(cacheKey, completed);
+    if (event.sender && !event.sender.isDestroyed()) event.sender.send('ym:lyrics:aligned', { trackId: payload.trackId, text: completed.text, source: completed.source, synced: true, wordSynced: true, confidence: completed.confidence || 0 });
+    return;
+  }
+  const session = ensureStreamingSession(event, payload);
+  if (!session) return;
+  session.result = result;
+  session.cacheKey = cacheKey || session.cacheKey;
+  if (result && result.text) {
+    session.parsed = parseLyricLinesForAlignment(result.text, Boolean(result.synced));
+    session.flat = [];
+    const expectedTimes = expectedLyricTimes(session.parsed, session.duration || Number(payload.duration) || 0);
+    let flatIndex = 0;
+    session.parsed.lines.forEach(function (line, lineIndex) {
+      (line.words || []).forEach(function (word, wordIndex) { session.flat.push({ line: lineIndex, word: wordIndex, text: word, expected: expectedTimes[flatIndex++] }); });
+    });
+    const detected = detectLyricsLanguage(result.text);
+    if (detected !== 'auto') session.language = detected;
+  }
+  if (session.finished) finalizeStreamingSession(session);
+  else if (session.failed) fallbackStreamingSession(session);
+  else sendStreamingPartial(session, session.coveredUntil || 0);
+}
+ipcMain.handle('ym:lyrics:prime', async (event, payload) => {
+  if (payload && payload.trackId && (payload.token || String(payload.trackId).indexOf('sc:') === 0)) { latestLyricsTrackId = String(payload.trackId); ensureStreamingSession(event, payload); }
+  return true;
+});
+ipcMain.on('ym:lyrics:position', function (event, payload) {
+  if (!payload) return;
+  if (payload.trackId) latestLyricsTrackId = String(payload.trackId);
+  const session = streamingAlignmentSessions.get(String(payload.trackId));
+  if (session) session.currentTime = Math.max(0, Number(payload.currentTime) || 0);
+});
+ipcMain.on('ym:lyrics:cancel-prime', function (event, payload) {
+  if (!payload) return;
+  const key = String(payload.trackId);
+  const session = streamingAlignmentSessions.get(key);
+  if (session && !session.result) {
+    session.cancelled = true;
+    streamingAlignmentSessions.delete(key);
+  }
+});
+
+const whisperFallbackJobs = new Map();
+function scheduleWhisperFallback(event, payload, cacheKey) {
+  attachStreamingAlignment(event, payload, { text: '', source: 'whisper', synced: true }, cacheKey);
 }
 
 function withLyricsTimeout(promise, ms, fallback) {
@@ -1698,8 +2406,9 @@ function withLyricsTimeout(promise, ms, fallback) {
 }
 
 ipcMain.handle('ym:lyrics', async (event, payload) => {
-  if (!payload || !payload.token || !payload.trackId) throw new Error('Не указан трек');
-  const cacheKey = [String(payload.title || '').toLowerCase(), String(payload.artist || '').toLowerCase(), Math.round(Number(payload.duration) || 0)].join('|');
+  if (!payload || !payload.trackId || (!payload.token && String(payload.trackId).indexOf('sc:') !== 0)) throw new Error('Не указан трек');
+  latestLyricsTrackId = String(payload.trackId);
+  const cacheKey = [String(payload.trackId), String(payload.title || '').toLowerCase(), String(payload.artist || '').toLowerCase(), Math.round(Number(payload.duration) || 0)].join('|');
   if (lyricsCache.has(cacheKey)) {
     const cachedResult = lyricsCache.get(cacheKey);
     if (shouldAlignLyrics(cachedResult)) return scheduleLyricsAlignment(event, payload, cachedResult, cacheKey);
@@ -1710,16 +2419,20 @@ ipcMain.handle('ym:lyrics', async (event, payload) => {
     if (shouldAlignLyrics(result)) return scheduleLyricsAlignment(event, payload, result, cacheKey);
     return result;
   };
-  const externalPromise = Promise.all([
-    withLyricsTimeout(fetchLrclibLyrics(payload.title, payload.artist, payload.duration), 7000, null),
-    withLyricsTimeout(yandexLyrics(payload.token, payload.trackId, 'TEXT'), 5000, ''),
-    withLyricsTimeout(fetchGeniusLyrics(payload.title, payload.artist), 12000, ''),
-    withLyricsTimeout(fetchShazamLyrics(payload.title, payload.artist), 6000, ''),
-    withLyricsTimeout(fetchLyricsOvh(payload.title, payload.artist), 6000, '')
-  ]);
-  const lrc = await withLyricsTimeout(yandexLyrics(payload.token, payload.trackId, 'LRC'), 5000, '');
+  const lrclibPromise = withLyricsTimeout(fetchLrclibLyrics(payload.title, payload.artist, payload.duration), 4000, null);
+  const plainPromise = payload.token ? withLyricsTimeout(yandexLyrics(payload.token, payload.trackId, 'TEXT'), 3000, '') : Promise.resolve('');
+  const geniusPromise = withLyricsTimeout(fetchGeniusLyrics(payload.title, payload.artist), 4000, '');
+  const shazamPromise = withLyricsTimeout(fetchShazamLyrics(payload.title, payload.artist), 3000, '');
+  const ovhPromise = withLyricsTimeout(fetchLyricsOvh(payload.title, payload.artist), 3000, '');
+  const lrc = payload.token ? await withLyricsTimeout(yandexLyrics(payload.token, payload.trackId, 'LRC'), 3000, '') : '';
   if (lrc && lrc.indexOf('[') !== -1 && lrc.indexOf(':') !== -1) return remember({ text: lrc, source: 'yandex', synced: true });
-  const results = await externalPromise;
+  const fast = await Promise.race([
+    lrclibPromise.then(function (r) { return r && r.synced ? { text: r.text, source: 'lrclib', synced: true } : new Promise(function () {}); }),
+    plainPromise.then(function (t) { return t && t.trim() ? new Promise(function (resolve) { setTimeout(function () { resolve({ text: t, source: 'yandex', synced: false }); }, 650); }) : new Promise(function () {}); }),
+    new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 2500); })
+  ]);
+  if (fast) return remember(fast);
+  const results = await Promise.all([lrclibPromise, plainPromise, geniusPromise, shazamPromise, ovhPromise]);
   const lrcLib = results[0];
   const plain = results[1];
   const genius = results[2];
@@ -1731,7 +2444,8 @@ ipcMain.handle('ym:lyrics', async (event, payload) => {
   if (shazam && shazam.trim()) return remember({ text: shazam, source: 'shazam', synced: false });
   if (lyricsOvh && lyricsOvh.trim()) return remember({ text: lyricsOvh, source: 'lyricsovh', synced: false });
   if (lrcLib && lrcLib.text) return remember({ text: lrcLib.text, source: 'lrclib', synced: false });
-  throw new Error('Текст трека недоступен');
+  scheduleWhisperFallback(event, payload, cacheKey);
+  return { text: '', source: 'whisper', synced: true, aligning: true };
 });
 
 
@@ -1820,6 +2534,7 @@ ipcMain.on('ym:window:control', (event, action) => {
 });
 
 function createWindow() {
+  const iconPath = [path.join(__dirname, 'build', 'icon.ico'), path.join(process.resourcesPath || '', 'build', 'icon.ico')].find(function (candidate) { return fs.existsSync(candidate); });
   const window = new BrowserWindow({
     width: 1440,
     height: 940,
@@ -1830,6 +2545,7 @@ function createWindow() {
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
     title: 'YandexVibe',
+    icon: iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1849,7 +2565,7 @@ function createWindow() {
 
 }
 
-const singleInstanceLock = app.requestSingleInstanceLock();
+const singleInstanceLock = app.isPackaged ? app.requestSingleInstanceLock() : true;
 if (!singleInstanceLock) {
   app.quit();
 } else {
@@ -1859,7 +2575,7 @@ if (!singleInstanceLock) {
       mainWindow.focus();
     }
   });
-  app.whenReady().then(createWindow);
+app.whenReady().then(function () { createWindow(); setTimeout(function () { try { ensureAsrStream(); } catch (error) {} }, 1200); });
 }
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

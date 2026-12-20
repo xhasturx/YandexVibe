@@ -11,6 +11,8 @@ document.head.appendChild(style);
 
 let queue = [];
 let homeTracks = [];
+let homeYandexTracks = [];
+let homeSoundCloudTracks = [];
 let collectionTracks = [];
 let collectionReturnView = 'home';
 let searchSeq = 0;
@@ -30,7 +32,7 @@ try { whisperAlwaysIds = new Set(JSON.parse(localStorage.getItem('whisperAlwaysI
 let whisperNeverIds = new Set();
 try { whisperNeverIds = new Set(JSON.parse(localStorage.getItem('whisperNeverIds') || '[]').map(String)); } catch (error) {}
 let whisperLyricsCache = new Map();
-try { Object.entries(JSON.parse(localStorage.getItem('whisperLyricsCacheV2') || '{}')).forEach(function (entry) { if (typeof entry[1] === 'string') whisperLyricsCache.set(String(entry[0]), entry[1]); }); } catch (error) {}
+try { Object.entries(JSON.parse(localStorage.getItem('whisperLyricsCacheV3') || '{}')).forEach(function (entry) { if (typeof entry[1] === 'string') whisperLyricsCache.set(String(entry[0]), entry[1]); }); } catch (error) {}
 let whisperAnalysisPromises = new Map();
 let waveActualLanguageCache = new Map();
 try { Object.entries(JSON.parse(localStorage.getItem('waveActualLanguageCache') || '{}')).forEach(function (entry) { waveActualLanguageCache.set(String(entry[0]), String(entry[1])); }); } catch (error) {}
@@ -41,14 +43,66 @@ let consecutiveLoadFailures = 0;
 let waveSettingsPromise = null;
 let lyricsSeq = 0;
 let pendingAlignmentTrackId = '';
+let lyricsLoadedTrackId = '';
+let lyricsSyncGate = { trackId: '', status: 'idle', promise: null, resolve: null, loadStarted: false, played: false };
 let karaokeLines = [];
 let karaokeIndex = -1;
+let karaokeLastStarted = -1;
 let karaokeFrame = null;
 let lastFocused = null;
 const audio = new Audio();
 audio.crossOrigin = 'anonymous';
 audio.preload = 'auto';
 audio.volume = 0.7;
+const LYRICS_SYNC_LEAD_SECONDS = 0.045;
+function lyricsSyncTime() {
+  if (audio.paused || audio.ended) return Math.max(0, audio.currentTime || 0);
+  const rate = audio.playbackRate || 1;
+  let outputLatency = 0;
+  try { if (typeof audioContext !== 'undefined' && audioContext) outputLatency = Number(audioContext.outputLatency || audioContext.baseLatency || 0) || 0; } catch (error) {}
+  return Math.max(0, (audio.currentTime || 0) + (LYRICS_SYNC_LEAD_SECONDS - Math.min(0.25, outputLatency)) * rate);
+}
+function beginLyricsSyncGate(track) {
+  const trackId = String(track && track.id || '');
+  if (lyricsSyncGate.trackId === trackId && (lyricsSyncGate.status === 'waiting' || lyricsSyncGate.status === 'ready')) return lyricsSyncGate.promise;
+  if (lyricsSyncGate.status === 'waiting' && lyricsSyncGate.resolve) lyricsSyncGate.resolve(false);
+  const played = lyricsSyncGate.trackId === trackId ? Boolean(lyricsSyncGate.played) : false;
+  let resolveGate = null;
+  const promise = new Promise(function (resolve) { resolveGate = resolve; });
+  lyricsSyncGate = { trackId: trackId, status: 'waiting', promise: promise, resolve: resolveGate, loadStarted: false, played: played };
+  return promise;
+}
+function markLyricsSyncGate(trackId, status) {
+  const id = String(trackId || '');
+  if (!id) return;
+  if (lyricsSyncGate.trackId !== id) {
+    lyricsSyncGate = { trackId: id, status: status, promise: Promise.resolve(status === 'ready'), resolve: null, loadStarted: true, played: false };
+    return;
+  }
+  if (lyricsSyncGate.status === 'waiting') {
+    lyricsSyncGate.status = status;
+    const resolveGate = lyricsSyncGate.resolve;
+    lyricsSyncGate.resolve = null;
+    if (resolveGate) resolveGate(status === 'ready');
+  } else if (status === 'ready') lyricsSyncGate.status = 'ready';
+}
+function isLyricsSyncWaiting(track) {
+  return Boolean(track && lyricsSyncGate.trackId === String(track.id) && lyricsSyncGate.status === 'waiting');
+}
+function markLyricsPlaybackStarted(trackId) {
+  const id = String(trackId || '');
+  if (!id) return;
+  if (lyricsSyncGate.trackId === id) lyricsSyncGate.played = true;
+  else lyricsSyncGate = { trackId: id, status: 'idle', promise: Promise.resolve(true), resolve: null, loadStarted: false, played: true };
+}
+function ensureLyricsSynchronized(track) {
+  if (!track) return Promise.resolve(false);
+  const trackId = String(track.id);
+  if (lyricsSyncGate.trackId === trackId && (lyricsSyncGate.status === 'ready' || lyricsSyncGate.played)) return Promise.resolve(true);
+  const promise = beginLyricsSyncGate(track);
+  if (!lyricsSyncGate.loadStarted) loadLyrics(track).catch(function () { markLyricsSyncGate(trackId, 'failed'); });
+  return promise;
+}
 
 const trackList = document.getElementById('trackList');
 const searchResults = document.getElementById('searchResults');
@@ -57,6 +111,7 @@ const homeCards = document.getElementById('homeCards');
 const libraryCards = document.getElementById('libraryCards');
 const playlistCards = document.getElementById('playlistCards');
 const searchInput = document.getElementById('searchInput');
+if (searchInput) { searchInput.placeholder = 'Поиск в Яндекс Музыке и SoundCloud'; searchInput.setAttribute('aria-label', 'Поиск в Яндекс Музыке и SoundCloud'); }
 const playBtn = document.getElementById('playBtn');
 const progress = document.getElementById('progress');
 const elapsed = document.getElementById('elapsed');
@@ -142,6 +197,7 @@ function showView(id) {
     }
   }
   try { requestAnimationFrame(updateNavIndicator); } catch (error) {}
+  if (id === 'soundcloud') loadSoundCloudCatalog();
 }
 document.querySelectorAll('.nav').forEach(function (btn) { btn.addEventListener('click', function () { showView(btn.dataset.target); }); });
 document.querySelectorAll('[data-goto]').forEach(function (btn) { btn.addEventListener('click', function () { showView(btn.dataset.goto); }); });
@@ -264,6 +320,7 @@ function renderList(container, list, emptyText) {
     const like = document.createElement('button');
     like.type = 'button';
     like.className = 'like' + (track.liked ? ' liked' : '');
+    if (track.source === 'soundcloud') like.style.display = 'none';
     like.innerHTML = ICONS.heart;
     like.setAttribute('aria-pressed', String(track.liked));
     like.setAttribute('aria-label', (track.liked ? 'Убрать из любимого. ' : 'Добавить в любимое. ') + track.title);
@@ -285,10 +342,16 @@ function renderList(container, list, emptyText) {
       if (list !== queue) queue = list.slice();
       loadTrack(index, true);
     });
+    row.addEventListener('click', function (event) {
+      if (event.target.closest('button')) return;
+      if (list !== queue) queue = list.slice();
+      loadTrack(index, true);
+    });
 
     const waveBtn = document.createElement('button');
     waveBtn.type = 'button';
     waveBtn.className = 'track-wave-btn';
+    if (track.source === 'soundcloud') waveBtn.style.display = 'none';
     waveBtn.title = 'Запустить Мою волну по этому треку';
     waveBtn.setAttribute('aria-label', 'Моя волна по треку. ' + track.title);
     const waveLabel = document.createElement('span');
@@ -301,8 +364,29 @@ function renderList(container, list, emptyText) {
     container.appendChild(row);
   });
 }
+function interleaveTrackLists(first, second) {
+  const result = [];
+  const seen = new Set();
+  function push(track) {
+    if (!track) return;
+    const key = String(track.source || 'yandex') + ':' + String(track.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(track);
+  }
+  const a = Array.isArray(first) ? first : [];
+  const b = Array.isArray(second) ? second : [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) { push(a[i]); push(b[i]); }
+  return result;
+}
+function refreshHomeCatalog() {
+  homeTracks = interleaveTrackLists(homeYandexTracks, homeSoundCloudTracks);
+  const title = document.getElementById('homeTracksTitle');
+  if (title && homeSoundCloudTracks.length) title.textContent = 'Основной каталог · Яндекс Музыка и SoundCloud';
+  renderMain();
+}
 function renderMain() {
-  renderList(trackList, queue.length ? queue : homeTracks, 'Треки появятся после загрузки из Яндекс Музыки.');
+  renderList(trackList, homeTracks.length ? homeTracks : queue, 'Треки появятся после загрузки основного каталога.');
   renderList(favoritesList, likedTracks, 'В разделе «Мне нравится» пока нет треков.');
 }
 function makeCard(data) {
@@ -928,7 +1012,7 @@ async function analyzeTrackWithWhisper(track) {
     try {
       const stored = {};
       Array.from(whisperLyricsCache.entries()).slice(-100).forEach(function (entry) { stored[entry[0]] = entry[1]; });
-      localStorage.setItem('whisperLyricsCacheV2', JSON.stringify(stored));
+      localStorage.setItem('whisperLyricsCacheV3', JSON.stringify(stored));
     } catch (error) {}
     const currentTrack = queue[current];
     if (!karaokeOverlay.hidden && currentTrack && whisperTrackKey(currentTrack) === key) loadLyrics(track);
@@ -950,6 +1034,8 @@ async function maybeAnalyzeCurrentTrack() {
   }
   if (wasPlaying && queue[current] === track && audio.src && loadedAudioTrackId === String(track.id)) {
     try {
+      await ensureLyricsSynchronized(track);
+      if (queue[current] !== track || loadedAudioTrackId !== String(track.id)) return;
       ensureAudioGraph();
       await audio.play();
       setPlaying(true);
@@ -991,14 +1077,15 @@ async function loadTrack(index, autoplay) {
     row.classList.toggle('playing', row.dataset.trackId === String(track.id));
   });
   if (typeof syncNowLike === 'function') syncNowLike();
-  if (!karaokeOverlay.hidden) loadLyrics(track);
+  if (!autoplay && !karaokeOverlay.hidden) loadLyrics(track);
   if (!autoplay) { trackLoading = false; setPlaying(false); return; }
-  if (!track.id || !window.desktopAPI || !token()) {
+  if (!track.id || !window.desktopAPI || (track.source !== 'soundcloud' && !token())) {
     trackLoading = false;
     setPlaying(false);
     accountStatus.textContent = 'войдите через Яндекс ID';
     return;
   }
+  const lyricsReadyPromise = ensureLyricsSynchronized(track);
 
   if (waveActive && !track.waveSeed && appSettings.waveLanguage && appSettings.waveLanguage !== 'any') {
     let detectedLanguage = 'unknown';
@@ -1012,17 +1099,16 @@ async function loadTrack(index, autoplay) {
       return;
     }
   }
-  if (shouldWhisperAnalyze(track) && !whisperLyricsCache.has(whisperTrackKey(track))) {
-    try { await analyzeTrackWithWhisper(track); } catch (error) { if (seq !== loadSeq) return; }
-    if (seq !== loadSeq) return;
+  if (track.source !== 'soundcloud' && shouldWhisperAnalyze(track) && !whisperLyricsCache.has(whisperTrackKey(track))) {
+    analyzeTrackWithWhisper(track).catch(function () {});
   }
-  accountStatus.textContent = 'загружаю трек';
+  accountStatus.textContent = track.source === 'soundcloud' ? 'готовлю трек SoundCloud, первый запуск может занять несколько секунд' : 'загружаю трек';
   try {
     let url = null;
     let lastError = null;
     for (let attempt = 0; attempt < 2 && !url; attempt++) {
       try {
-        url = await withTimeout(window.desktopAPI.getStreamUrl(token(), track.id), 10000);
+        url = await withTimeout(window.desktopAPI.getStreamUrl(token(), track), track.source === 'soundcloud' ? 90000 : 10000);
         if (!url || typeof url !== 'string') throw new Error('empty stream url');
       } catch (error) {
         lastError = error;
@@ -1036,6 +1122,13 @@ async function loadTrack(index, autoplay) {
     audio.src = url;
     loadedAudioTrackId = String(track.id);
     ensureAudioGraph();
+    if (typeof audioContext !== 'undefined' && audioContext && audioContext.state === 'suspended') { try { await audioContext.resume(); } catch (error) {} }
+    if (isLyricsSyncWaiting(track)) accountStatus.textContent = 'синхронизирую текст с треком, запуск после готовности';
+    await lyricsReadyPromise;
+    if (seq !== loadSeq) {
+      if (loadedAudioTrackId === String(track.id)) unloadAudio();
+      return;
+    }
     await withTimeout(audio.play(), 12000);
     if (seq !== loadSeq) {
       if (loadedAudioTrackId === String(track.id)) unloadAudio();
@@ -1051,8 +1144,8 @@ async function loadTrack(index, autoplay) {
     trackLoading = false;
     setPlaying(false);
     consecutiveLoadFailures++;
-    accountStatus.textContent = 'не удалось включить трек';
-    if (autoplay && queue.length > 1 && consecutiveLoadFailures <= 5) {
+    accountStatus.textContent = track.source === 'soundcloud' ? 'не удалось включить трек SoundCloud, нажми на него ещё раз' : 'не удалось включить трек';
+    if (autoplay && track.source !== 'soundcloud' && queue.length > 1 && consecutiveLoadFailures <= 5) {
       setTimeout(function () {
         if (seq === loadSeq && queue[current] === track) nextTrack(true, 'skip');
       }, 700);
@@ -1070,11 +1163,21 @@ function nextTrackLegacy(autoplay) {
   loadTrack(next, autoplay !== false);
 }
 
-playBtn.addEventListener('click', function () {
+playBtn.addEventListener('click', async function () {
   if (authRequired) return openModal();
   if (!queue.length || trackLoading) return;
   if (playing) pausePlayback();
-  else if (audio.src && queue[current] && loadedAudioTrackId === String(queue[current].id)) { ensureAudioGraph(); audio.play(); }
+  else if (audio.src && queue[current] && loadedAudioTrackId === String(queue[current].id)) {
+    const track = queue[current];
+    const seq = loadSeq;
+    trackLoading = true;
+    if (isLyricsSyncWaiting(track) || lyricsSyncGate.trackId !== String(track.id) || lyricsSyncGate.status !== 'ready') accountStatus.textContent = 'синхронизирую текст с треком, запуск после готовности';
+    await ensureLyricsSynchronized(track);
+    if (seq !== loadSeq || queue[current] !== track || loadedAudioTrackId !== String(track.id)) return;
+    trackLoading = false;
+    ensureAudioGraph();
+    audio.play().catch(function () {});
+  }
   else loadTrack(current >= 0 ? current : 0, true);
 });
 
@@ -1136,9 +1239,35 @@ async function loadWaveLegacy() {
   }
 }
 document.querySelectorAll('.wave-play').forEach(function (btn) { btn.addEventListener('click', loadWave); });
+let soundcloudCatalogLoaded = false;
+let soundcloudCatalogSeq = 0;
+async function loadSoundCloudCatalog(query, force) {
+  const list = document.getElementById('soundcloudList');
+  const status = document.getElementById('soundcloudStatus');
+  if (!list || !window.desktopAPI || !window.desktopAPI.soundcloudCatalog) return;
+  if (soundcloudCatalogLoaded && !force && !query) return;
+  const seq = ++soundcloudCatalogSeq;
+  if (status) status.textContent = 'Загружаю каталог SoundCloud…';
+  renderEmpty(list, 'Загружаю треки SoundCloud…');
+  try {
+    const tracks = await window.desktopAPI.soundcloudCatalog(query || '');
+    if (seq !== soundcloudCatalogSeq) return;
+    soundcloudCatalogLoaded = true;
+    renderList(list, Array.isArray(tracks) ? tracks : [], 'В каталоге SoundCloud ничего не нашлось.');
+    if (status) status.textContent = tracks && tracks.length ? 'SoundCloud · ' + tracks.length + ' треков' : '';
+  } catch (error) {
+    if (seq !== soundcloudCatalogSeq) return;
+    renderEmpty(list, 'Не удалось загрузить каталог SoundCloud.');
+    if (status) status.textContent = 'Проверьте подключение и попробуйте ещё раз.';
+  }
+}
+document.getElementById('soundcloudSearchBtn').addEventListener('click', function () { loadSoundCloudCatalog(document.getElementById('soundcloudSearch').value.trim(), true); });
+document.getElementById('soundcloudSearch').addEventListener('keydown', function (event) { if (event.key === 'Enter') loadSoundCloudCatalog(event.target.value.trim(), true); });
+document.querySelectorAll('[data-sc-query]').forEach(function (button) { button.addEventListener('click', function () { document.getElementById('soundcloudSearch').value = button.dataset.scQuery; loadSoundCloudCatalog(button.dataset.scQuery, true); }); });
 async function runSearch() {
   const query = searchInput.value.trim();
   const seq = ++searchSeq;
+  const soundcloudPromise = query && window.desktopAPI && window.desktopAPI.soundcloudCatalog ? window.desktopAPI.soundcloudCatalog(query).catch(function () { return []; }) : Promise.resolve([]);
   if (!isReal()) return openModal();
   if (!query) {
     renderEmpty(searchResults, 'Введите запрос, чтобы найти треки, артистов, плейлисты и альбомы.');
@@ -1157,8 +1286,11 @@ async function runSearch() {
       const section = data && data[key];
       return section && Array.isArray(section.results) ? section.results : [];
     }
+    const yandexTracks = bucket(0, 'tracks').map(function (item) { return trackFromApi(item.track || item); }).filter(Boolean);
+    const soundcloudTracks = await soundcloudPromise;
+    if (seq !== searchSeq) return;
     renderSearchResults({
-      tracks: bucket(0, 'tracks').map(function (item) { return trackFromApi(item.track || item); }).filter(Boolean),
+      tracks: interleaveTrackLists(yandexTracks, soundcloudTracks),
       artists: bucket(1, 'artists').map(function (item) { return item.artist || item; }).filter(function (artist) { return artist && artist.name; }).slice(0, 8),
       playlists: bucket(2, 'playlists').map(function (item) { return item.playlist || item; }).filter(function (playlist) { return playlist && playlist.kind !== undefined; }).slice(0, 8),
       albums: bucket(3, 'albums').map(function (item) { return item.album || item; }).filter(function (album) { return album && album.id; }).slice(0, 8)
@@ -1275,7 +1407,8 @@ async function loadHomeData() {
   renderLoadingCards(homeCards);
   renderLoadingCards(libraryCards);
   renderLoadingCards(playlistCards);
-  renderEmpty(trackList, 'Загружаю треки из Яндекс Музыки…');
+  renderEmpty(trackList, 'Загружаю основной каталог…');
+  const soundcloudPromise = window.desktopAPI && window.desktopAPI.soundcloudCatalog ? window.desktopAPI.soundcloudCatalog('').catch(function () { return []; }) : Promise.resolve([]);
   let likedCount = 0;
   try { likedCount = await loadLiked(); } catch (error) {}
   const settled = await Promise.allSettled([loadUserPlaylists(), loadLanding(), loadChart()]);
@@ -1285,19 +1418,20 @@ async function loadHomeData() {
   renderCards(homeCards, cards, 'Подборки Яндекс Музыки временно недоступны.');
   renderLibrary(likedCount);
   if (chartTracks.length) {
-    homeTracks = chartTracks;
+    homeYandexTracks = chartTracks;
     document.getElementById('homeTracksTitle').textContent = 'Чарт Яндекс Музыки';
   } else if (landing.tracks.length) {
-    homeTracks = landing.tracks;
+    homeYandexTracks = landing.tracks;
     document.getElementById('homeTracksTitle').textContent = 'Треки из Яндекс Музыки';
   } else if (likedTracks.length) {
-    homeTracks = likedTracks;
+    homeYandexTracks = likedTracks;
     document.getElementById('homeTracksTitle').textContent = 'Любимые треки';
   } else {
-    homeTracks = [];
+    homeYandexTracks = [];
   }
   if (!queue.length || current < 0) showWaitingPlayer();
-  renderMain();
+  refreshHomeCatalog();
+  soundcloudPromise.then(function (tracks) { homeSoundCloudTracks = Array.isArray(tracks) ? tracks : []; refreshHomeCatalog(); });
   renderEmpty(searchResults, 'Введите запрос, чтобы найти треки, артистов, плейлисты и альбомы.');
 }
 
@@ -1314,7 +1448,7 @@ function parseLyrics(raw, track) {
     }
     const offsetMatch = line.match(/^\[offset:\s*([+-]?\d+)\]$/i);
     if (offsetMatch) {
-      lrcOffset = Number(offsetMatch[1]) / 1000;
+      lrcOffset = -Number(offsetMatch[1]) / 1000;
       return;
     }
     const stamps = [];
@@ -1349,9 +1483,10 @@ function parseLyrics(raw, track) {
         stamps.forEach(function (start) {
           const item = { start: start + lrcOffset, text: text };
           if (wordParts.length) {
+            const shift = start - stamps[0];
             item.words = wordParts.map(function (word, wordIndex) {
-              const nextStart = wordIndex + 1 < wordParts.length ? wordParts[wordIndex + 1].start : null;
-              return { text: word.text, start: word.start, end: word.end || (nextStart !== null ? nextStart : word.start + 0.8) };
+              const nextStart = wordIndex + 1 < wordParts.length ? wordParts[wordIndex + 1].start + shift : null;
+              return { text: word.text, start: word.start + shift, end: word.end ? word.end + shift : (nextStart !== null ? nextStart : word.start + shift + 0.8) };
             });
             item.end = item.words[item.words.length - 1].end;
             item.wordSynced = true;
@@ -1407,18 +1542,24 @@ function parseLyrics(raw, track) {
       line.words.forEach(function (word, wordIndex) {
         const nextWordStart = wordIndex + 1 < line.words.length ? line.words[wordIndex + 1].start : null;
         if (!word.end || word.end <= word.start) word.end = nextWordStart !== null ? nextWordStart : word.start + 0.8;
-        if (nextStart !== null && word.end > nextStart + 1.2) word.end = Math.max(word.start + 0.08, nextStart + 1.2);
+        const maxDuration = Math.min(2.2, Math.max(0.55, 0.38 + word.text.length * 0.11));
+        word.end = Math.min(word.end, word.start + maxDuration);
+        if (nextWordStart !== null) word.end = Math.min(word.end, Math.max(word.start + 0.05, nextWordStart));
+        else if (nextStart !== null) word.end = Math.min(word.end, Math.max(word.start + 0.05, nextStart));
+        if (word.end < word.start + 0.05) word.end = word.start + 0.05;
       });
-      line.end = line.words[line.words.length - 1].end;
+      line.start = line.words[0].start;
+      line.end = Math.max(line.words[line.words.length - 1].end, line.start + 0.08);
       return;
     }
-    const sung = Math.max(1.25, Math.min(7, words.length / 2.35));
+    const sung = Math.max(0.85, Math.min(6.5, words.length / 2.65));
+    if (line.estimated) line.end = Math.min(line.end || line.start + sung, line.start + sung);
     if (!line.end) {
-      line.end = nextStart !== null ? Math.min(nextStart - 0.22, line.start + Math.max(sung, Math.min(nextStart - line.start - 0.22, sung + 1.1))) : line.start + sung;
+      line.end = nextStart !== null ? Math.min(nextStart - 0.06, line.start + sung) : line.start + sung;
     }
-    if (nextStart !== null && line.end > nextStart - 0.12) line.end = Math.max(line.start + 0.7, nextStart - 0.12);
-    if (line.end <= line.start + 0.6) line.end = line.start + 0.6;
-    const usable = Math.max(0.55, (line.end - line.start) * (line.end - line.start > 2.4 ? 0.9 : 0.96));
+    if (nextStart !== null && line.end > nextStart - 0.06) line.end = Math.max(line.start + 0.55, nextStart - 0.06);
+    if (line.end <= line.start + 0.55) line.end = line.start + 0.55;
+    const usable = Math.max(0.5, line.end - line.start);
     const weights = words.map(function (word) {
       const clean = word.replace(/[^\p{L}\p{N}]/gu, '');
       return Math.pow(clean.length || 1, 0.72) + 0.55;
@@ -1432,6 +1573,22 @@ function parseLyrics(raw, track) {
       return item;
     });
   });
+  let previousWord = null;
+  lines.forEach(function (line) {
+    if (!line.words || !line.words.length) return;
+    line.words.forEach(function (word) {
+      if (previousWord && word.start < previousWord.start + 0.04) word.start = previousWord.start + 0.04;
+      const maxDuration = Math.min(2.2, Math.max(0.55, 0.38 + word.text.length * 0.11));
+      word.end = Math.min(Math.max(word.end, word.start + 0.04), word.start + maxDuration);
+      if (previousWord && previousWord.end > word.start) previousWord.end = Math.max(previousWord.start + 0.04, word.start);
+      previousWord = word;
+    });
+  });
+  lines.forEach(function (line) {
+    if (!line.words || !line.words.length) return;
+    line.start = line.words[0].start;
+    line.end = line.words[line.words.length - 1].end;
+  });
   return lines;
 }
 
@@ -1439,85 +1596,14 @@ function ensureEqBars() {
   if (karaokeEq.children.length) return;
   for (let i = 0; i < 56; i++) karaokeEq.appendChild(document.createElement('span'));
 }
-function renderKaraoke(track, message) {
-  
-  document.getElementById('karaokeTitle').textContent = track ? track.title : 'Текст трека';
-  document.getElementById('karaokeArtist').textContent = track ? track.artist : 'Яндекс Музыка';
-  paintCover(document.getElementById('karaokeCover'), track);
-  const bg = document.getElementById('karaokeBg');
-  bg.style.backgroundImage = track && track.cover ? 'url(' + String.fromCharCode(34) + track.cover + String.fromCharCode(34) + ')' : 'linear-gradient(140deg, #312e81, #7c2d12)';
-  karaokeLinesEl.innerHTML = '';
-  karaokeIndex = -1;
-  if (!karaokeLines.length) {
-    const empty = document.createElement('div');
-    empty.className = 'karaoke-message';
-    empty.textContent = message || 'Текст этого трека сейчас недоступен.';
-    karaokeLinesEl.appendChild(empty);
-    return;
-  }
-  karaokeLines.forEach(function (line) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'k-line';
-    button.setAttribute('aria-label', 'Перейти к строке. ' + line.text);
-    line.words.forEach(function (word, wordIndex) {
-      const span = document.createElement('span');
-      span.className = 'k-word';
-      span.textContent = word.text;
-      button.appendChild(span);
-      if (wordIndex + 1 < line.words.length) button.appendChild(document.createTextNode(' '));
-    });
-    button.addEventListener('click', function () {
-      if (audio.src && queue[current] && loadedAudioTrackId === String(queue[current].id)) { audio.currentTime = Math.max(0, line.start); audio.play(); }
-      else loadTrack(current, true);
-    });
-    karaokeLinesEl.appendChild(button);
-  });
-  updateKaraoke(true);
-}
-
-function updateKaraoke(force) {
-  if (karaokeOverlay.hidden || !karaokeLines.length) return;
-  const time = Math.max(0, (audio.currentTime || 0));
-  let index = -1;
-  karaokeLines.forEach(function (line, lineIndex) { if (time >= line.start) index = lineIndex; });
-  if (force || index !== karaokeIndex) {
-    karaokeIndex = index;
-    Array.from(karaokeLinesEl.children).forEach(function (element, lineIndex) {
-      element.classList.toggle('active', lineIndex === index);
-      element.classList.toggle('past', lineIndex < index);
-      Array.from(element.querySelectorAll('.k-word')).forEach(function (wordEl) {
-        wordEl.style.setProperty('--fill', lineIndex < index ? '100%' : '0%');
-      });
-    });
-    if (index >= 0) {
-      const active = karaokeLinesEl.children[index];
-      if (active) karaokeLinesEl.scrollTo({ top: active.offsetTop - karaokeLinesEl.clientHeight / 2 + active.offsetHeight / 2, behavior: force ? 'auto' : 'smooth' });
-    } else {
-      karaokeLinesEl.scrollTo({ top: 0, behavior: force ? 'auto' : 'smooth' });
-    }
-  }
-  if (index < 0) return;
-  const line = karaokeLines[index];
-  const active = karaokeLinesEl.children[index];
-  if (!line || !active) return;
-  Array.from(active.querySelectorAll('.k-word')).forEach(function (wordEl, wordIndex) {
-    const word = line.words[wordIndex];
-    let fill = 0;
-    if (word && time >= word.end) fill = 100;
-    else if (word && time > word.start) fill = (time - word.start) / Math.max(0.08, word.end - word.start) * 100;
-    wordEl.style.setProperty('--fill', fill.toFixed(1) + '%');
-  });
-}
-
-
 function karaokeLoop(timestamp) {
   if (karaokeOverlay.hidden) {
     karaokeFrame = null;
     return;
   }
   updateKaraoke(false);
-  updateEqVisual(timestamp || 0);
+  const now = timestamp || 0;
+  if (!karaokeLoop._lastEq || now - karaokeLoop._lastEq >= 33) { karaokeLoop._lastEq = now; updateEqVisual(now); }
   karaokeFrame = requestAnimationFrame(karaokeLoop);
 }
 
@@ -1528,19 +1614,123 @@ if (window.desktopAPI && window.desktopAPI.onLyricsAligned) {
     if (!payload || !track || String(payload.trackId) !== String(track.id)) return;
     const sourceEl = document.getElementById('karaokeSource');
     if (payload.failed) {
+      markLyricsSyncGate(track.id, 'failed');
+      if (karaokeLines && karaokeLines._whisperPartial) { pendingAlignmentTrackId = ''; if (sourceEl) sourceEl.textContent = 'Whisper проверил слова по аудио'; return; }
       if (sourceEl && pendingAlignmentTrackId === String(track.id)) sourceEl.textContent = sourceEl.textContent.replace(' · синхронизирую слова по аудио…', '').replace(' · синхронизирую слова по аудио', '');
+      if (sourceEl && sourceEl.textContent.indexOf('не удалось синхронизировать') === -1) sourceEl.textContent = (sourceEl.textContent ? sourceEl.textContent + ' · ' : '') + 'не удалось синхронизировать по аудио';
       pendingAlignmentTrackId = '';
       return;
     }
+    if (payload.partial && Array.isArray(payload.wordTimes)) {
+      payload.wordTimes.forEach(function (item) {
+        const line = karaokeLines[item.line];
+        if (!line || !line.words || !line.words[item.word]) return;
+        const word = line.words[item.word];
+        word.start = Math.max(0, Number(item.start) || 0);
+        word.end = Math.max(word.start + 0.08, Number(item.end) || word.start + 0.2);
+        if (item.word === 0) line.start = word.start;
+        line.end = Math.max(line.end || 0, word.end);
+        if (item.word === line.words.length - 1) line.end = word.end;
+        const lineEl = karaokeLinesEl.children[item.line];
+        const wordEl = lineEl ? lineEl.querySelectorAll('.k-word')[item.word] : null;
+        if (wordEl) {
+          wordEl.dataset.start = word.start;
+          wordEl.dataset.end = word.end;
+          wordEl._syncState = undefined;
+          wordEl._syncFill = undefined;
+          const letters = Array.from(wordEl.querySelectorAll('.k-letter'));
+          letters.forEach(function (letterEl, letterIndex) {
+            const span = Math.max(0.05, word.end - word.start);
+            letterEl.dataset.start = word.start + span * letterIndex / Math.max(1, letters.length);
+            letterEl.dataset.end = word.start + span * (letterIndex + 1) / Math.max(1, letters.length);
+          });
+        }
+      });
+      const flatWords = [];
+      karaokeLines.forEach(function (line) { (line.words || []).forEach(function (word) { flatWords.push(word); }); });
+      let previousWord = null;
+      flatWords.forEach(function (word) {
+        if (previousWord && word.start < previousWord.start + 0.04) word.start = previousWord.start + 0.04;
+        const maxDuration = Math.min(2.2, Math.max(0.55, 0.38 + word.text.length * 0.11));
+        word.end = Math.min(Math.max(word.end, word.start + 0.04), word.start + maxDuration);
+        if (previousWord && previousWord.end > word.start) previousWord.end = Math.max(previousWord.start + 0.04, word.start);
+        previousWord = word;
+      });
+      karaokeLines.forEach(function (line, lineIndex) {
+        if (!line.words || !line.words.length) return;
+        line.start = line.words[0].start;
+        line.end = line.words[line.words.length - 1].end;
+        const lineEl = karaokeLinesEl.children[lineIndex];
+        if (!lineEl) return;
+        lineEl.dataset.start = line.start;
+        lineEl.dataset.end = line.end;
+        Array.from(lineEl.querySelectorAll('.k-word')).forEach(function (wordEl, wordIndex) {
+          const word = line.words[wordIndex];
+          if (!word) return;
+          wordEl.dataset.start = word.start;
+          wordEl.dataset.end = word.end;
+          wordEl._syncState = undefined;
+          wordEl._syncFill = undefined;
+          const letters = Array.from(wordEl.querySelectorAll('.k-letter'));
+          letters.forEach(function (letterEl, letterIndex) {
+            const span = Math.max(0.04, word.end - word.start);
+            letterEl.dataset.start = word.start + span * letterIndex / Math.max(1, letters.length);
+            letterEl.dataset.end = word.start + span * (letterIndex + 1) / Math.max(1, letters.length);
+          });
+        });
+      });
+      karaokeLines._whisperPartial = true;
+      if (sourceEl) sourceEl.textContent = payload.coveredUntil ? 'Whisper проверяет слова впереди · готово до ' + formatTime(payload.coveredUntil) : 'Whisper проверяет слова по аудио';
+      updateKaraoke(false);
+      return;
+    }
     if (!payload.text) return;
-    pendingAlignmentTrackId = '';
-    karaokeLines = parseLyrics(payload.text, track);
-    if (sourceEl) sourceEl.textContent = 'Слова синхронизированы по аудио';
-    if (!karaokeOverlay.hidden) renderKaraoke(track, 'Для этого трека текст не указан.');
+    if (!payload.partialText) pendingAlignmentTrackId = '';
+    const alignedLines = parseLyrics(payload.text, track);
+    const sameShape = alignedLines.length === karaokeLines.length && alignedLines.every(function (line, i) { return line.words && karaokeLines[i].words && line.words.length === karaokeLines[i].words.length; });
+    karaokeLines = alignedLines;
+    if (!payload.partialText) markLyricsSyncGate(track.id, alignedLines.length ? 'ready' : 'failed');
+    if (sourceEl) sourceEl.textContent = payload.partialText ? 'Whisper проверяет слова впереди · готово до ' + formatTime(payload.coveredUntil || 0) : (Number(payload.confidence) >= 0.35 ? 'Слова синхронизированы по аудио' : 'Тайминги слов рассчитаны по строкам');
+    document.getElementById('lyricsText').textContent = karaokeLines.map(function (line) { return line.text; }).join(String.fromCharCode(10));
+    if (!karaokeOverlay.hidden) {
+      if (sameShape) {
+        Array.from(karaokeLinesEl.children).forEach(function (lineEl, lineIndex) {
+          const line = karaokeLines[lineIndex];
+          if (!line) return;
+          lineEl.dataset.start = line.start;
+          lineEl.dataset.end = line.end;
+          Array.from(lineEl.querySelectorAll('.k-word')).forEach(function (wordEl, wordIndex) {
+            const word = line.words[wordIndex];
+            if (!word) return;
+            wordEl.dataset.start = word.start;
+            wordEl.dataset.end = word.end;
+            wordEl._syncState = -1;
+            wordEl._syncFill = '';
+            const letters = Array.from(wordEl.querySelectorAll('.k-letter'));
+            letters.forEach(function (letterEl, letterIndex) {
+              const span = Math.max(0.04, word.end - word.start);
+              letterEl.dataset.start = word.start + span * letterIndex / Math.max(1, letters.length);
+              letterEl.dataset.end = word.start + span * (letterIndex + 1) / Math.max(1, letters.length);
+            });
+          });
+        });
+        karaokeIndex = -1;
+        karaokeLastStarted = -1;
+        updateKaraoke(true);
+      } else renderKaraoke(track, 'Для этого трека текст не указан.');
+    }
   });
 }
 async function loadLyrics(track) {
   if (!track) return;
+  const gateTrackId = String(track.id);
+  if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'waiting' && lyricsSyncGate.loadStarted) return lyricsSyncGate.promise;
+  if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'ready' && karaokeLines.length) return Promise.resolve(true);
+  beginLyricsSyncGate(track);
+  lyricsSyncGate.loadStarted = true;
+  lyricsLoadedTrackId = String(track.id);
+  pendingAlignmentTrackId = '';
+  karaokeLastStarted = -1;
   const seq = ++lyricsSeq;
   document.getElementById('lyricsTitle').textContent = track.title;
   document.getElementById('lyricsArtist').textContent = track.artist;
@@ -1556,30 +1746,56 @@ async function loadLyrics(track) {
     document.getElementById('karaokeSource').textContent = 'Текст разобран Whisper · синхронизация по словам';
     text.textContent = karaokeLines.length ? karaokeLines.map(function (line) { return line.text; }).join(String.fromCharCode(10)) : 'Whisper не нашёл слов в этом треке.';
     renderKaraoke(track, 'Whisper не нашёл слов в этом треке.');
+    markLyricsSyncGate(track.id, 'ready');
     return;
   }
+  if (window.desktopAPI && window.desktopAPI.primeLyrics && (token() || track.source === 'soundcloud')) window.desktopAPI.primeLyrics(token(), track, audio.currentTime || 0).catch(function () {});
   try {
     if (!window.desktopAPI || !window.desktopAPI.getLyrics) throw new Error('lyrics unavailable');
-    const result = await Promise.race([window.desktopAPI.getLyrics(token(), track), new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('lyrics timeout')); }, 16000); })]);
+    const result = await Promise.race([window.desktopAPI.getLyrics(token(), track), new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('lyrics timeout')); }, 15000); })]);
     if (seq !== lyricsSeq) return;
+    if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'ready') { pendingAlignmentTrackId = ''; return; }
     const raw = typeof result === 'string' ? result : (result && result.text ? result.text : '');
     karaokeLines = parseLyrics(raw, track);
     const source = result && result.source === 'lrclib' ? 'Текст LRCLIB · синхронизация по строкам' : (result && result.source === 'genius' ? 'Текст Genius · синхронизация рассчитана по словам' : (result && result.source === 'shazam' ? 'Текст Shazam · синхронизация рассчитана по словам' : (result && result.source === 'lyricsovh' ? 'Текст Lyrics.ovh · синхронизация рассчитана по словам' : (result && result.synced ? 'Текст Яндекс Музыки · синхронизация по словам' : 'Текст Яндекс Музыки · тайминги рассчитаны по словам'))));
-    document.getElementById('karaokeSource').textContent = karaokeLines.length ? source : '';
-    text.textContent = karaokeLines.length ? karaokeLines.map(function (line) { return line.text; }).join(String.fromCharCode(10)) : 'Для этого трека текст не указан.';
-    renderKaraoke(track, 'Для этого трека текст не указан.');
-    if (result.aligning) { pendingAlignmentTrackId = String(track.id); const sourceEl = document.getElementById('karaokeSource'); if (sourceEl) sourceEl.textContent = (sourceEl.textContent ? sourceEl.textContent + ' · ' : '') + 'синхронизирую слова по аудио…'; }
+    const sourceLabel = result && result.aligned ? (Number(result.confidence) >= 0.35 ? 'Слова синхронизированы по аудио' : 'Тайминги слов рассчитаны по строкам') : source;
+    const emptyLyricsMessage = result && result.aligning ? 'Распознаю текст по аудио…' : 'Для этого трека текст не указан.';
+    document.getElementById('karaokeSource').textContent = karaokeLines.length ? sourceLabel : (result && result.aligning ? 'Синхронизирую слова по аудио…' : '');
+    text.textContent = karaokeLines.length ? karaokeLines.map(function (line) { return line.text; }).join(String.fromCharCode(10)) : emptyLyricsMessage;
+    renderKaraoke(track, emptyLyricsMessage);
+    if (!result.aligning) {
+      markLyricsSyncGate(track.id, 'ready');
+      if (window.desktopAPI && window.desktopAPI.cancelLyricsPrime) window.desktopAPI.cancelLyricsPrime(track.id);
+    } else if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'failed') pendingAlignmentTrackId = '';
+    else { pendingAlignmentTrackId = String(track.id); const sourceEl = document.getElementById('karaokeSource'); if (sourceEl && karaokeLines.length) sourceEl.textContent = (sourceEl.textContent ? sourceEl.textContent + ' · ' : '') + 'синхронизирую слова по аудио…'; }
   } catch (error) {
     if (seq !== lyricsSeq) return;
+    markLyricsSyncGate(track.id, 'failed');
     karaokeLines = [];
     document.getElementById('karaokeSource').textContent = '';
     text.textContent = 'Текст этого трека сейчас недоступен.';
     renderKaraoke(track, 'Текст этого трека сейчас недоступен.');
   }
 }
-function openLyrics() {
-  if (authRequired) return openModal();
+audio.addEventListener('play', function () {
   const track = queue[current];
+  if (track) markLyricsPlaybackStarted(track.id);
+  if (track && lyricsLoadedTrackId !== String(track.id)) loadLyrics(track);
+});
+let lastLyricsPositionSentAt = 0;
+function sendLyricsPosition(force) {
+  const track = queue[current];
+  if (!track || !window.desktopAPI || !window.desktopAPI.sendLyricsPosition) return;
+  const now = Date.now();
+  if (!force && now - lastLyricsPositionSentAt < 1000) return;
+  lastLyricsPositionSentAt = now;
+  window.desktopAPI.sendLyricsPosition(track.id, audio.currentTime || 0);
+}
+audio.addEventListener('timeupdate', function () { sendLyricsPosition(false); });
+audio.addEventListener('seeked', function () { sendLyricsPosition(true); });
+function openLyrics() {
+  const track = queue[current];
+  if (authRequired && (!track || track.source !== 'soundcloud')) return openModal();
   if (!track) {
     accountStatus.textContent = 'сначала выберите трек';
     return;
@@ -1589,7 +1805,8 @@ function openLyrics() {
   karaokeOverlay.hidden = false;
   ensureEqBars();
   document.getElementById('karaokeClose').focus();
-  loadLyrics(track);
+  if (lyricsLoadedTrackId !== String(track.id) || !karaokeLines.length) loadLyrics(track);
+  else renderKaraoke(track);
   if (!karaokeFrame) karaokeFrame = requestAnimationFrame(karaokeLoop);
 }
 function closeLyrics() {
@@ -2714,6 +2931,7 @@ function renderKaraoke(track, message) {
   karaokeOverlay.dataset.mode = appSettings.karaokeMode;
   karaokeLinesEl.innerHTML = '';
   karaokeIndex = -1;
+  karaokeLastStarted = -1;
   if (!karaokeLines.length) {
     const empty = document.createElement('div');
     empty.className = 'karaoke-message';
@@ -2756,8 +2974,11 @@ function renderKaraoke(track, message) {
       button.appendChild(wordEl);
       button.appendChild(document.createTextNode(' '));
     });
-    button.addEventListener('click', function () {
-      audio.currentTime = Math.max(0, line.start);
+    button.addEventListener('click', async function () {
+      const track = queue[current];
+      if (track) await ensureLyricsSynchronized(track);
+      if (queue[current] !== track) return;
+      audio.currentTime = Math.max(0, line.start + 0.01);
       ensureAudioGraph();
       if (audio.paused) audio.play().catch(function () {});
       updateKaraoke(true);
@@ -2768,16 +2989,24 @@ function renderKaraoke(track, message) {
 }
 function paintKaraokeLine(lineEl, line, time) {
   if (!lineEl || !line) return;
-  Array.from(lineEl.querySelectorAll('.k-word')).forEach(function (wordEl, wordIndex) {
+  (lineEl._wordEls || (lineEl._wordEls = Array.from(lineEl.querySelectorAll('.k-word')))).forEach(function (wordEl, wordIndex) {
     const word = line.words[wordIndex];
     if (!word) return;
     let fill = 0;
-    if (time >= word.end) fill = 100;
-    else if (time > word.start) fill = (time - word.start) / Math.max(0.08, word.end - word.start) * 100;
-    wordEl.style.setProperty('--fill', fill.toFixed(1) + '%');
-    wordEl.classList.toggle('word-past', time >= word.end);
-    wordEl.classList.toggle('word-active', time >= word.start && time < word.end);
-    wordEl.classList.toggle('word-future', time < word.start);
+    const nextWord = line.words[wordIndex + 1];
+    const maxDuration = Math.min(2.2, Math.max(0.55, 0.38 + word.text.length * 0.11));
+    let effectiveEnd = Math.min(word.end, word.start + maxDuration);
+    if (nextWord) effectiveEnd = Math.min(effectiveEnd, nextWord.start);
+    if (time >= word.start && time >= effectiveEnd) fill = 100;
+    else if (time > word.start) fill = Math.min(100, Math.max(0, (time - word.start) / Math.max(0.01, effectiveEnd - word.start) * 100));
+    const fillText = fill.toFixed(1) + '%'; if (wordEl._syncFill !== fillText) { wordEl.style.setProperty('--fill', fillText); wordEl._syncFill = fillText; }
+    const wordState = time < word.start ? 0 : (time >= effectiveEnd ? 2 : 1);
+    if (wordEl._syncState !== wordState) {
+      wordEl._syncState = wordState;
+      wordEl.classList.toggle('word-past', wordState === 2);
+      wordEl.classList.toggle('word-active', wordState === 1);
+      wordEl.classList.toggle('word-future', wordState === 0);
+    }
     if (appSettings.karaokeMode === 'typing') {
       Array.from(wordEl.querySelectorAll('.k-letter')).forEach(function (letterEl) {
         const start = Number(letterEl.dataset.start);
@@ -2790,19 +3019,34 @@ function paintKaraokeLine(lineEl, line, time) {
 }
 function updateKaraoke(force) {
   if (!karaokeLines.length) return;
-  const time = (audio.currentTime || 0);
+  const time = lyricsSyncTime();
   let active = -1;
-  karaokeLines.forEach(function (line, index) { if (time >= line.start) active = index; });
-  const changed = active !== karaokeIndex;
+  let low = 0;
+  let high = karaokeLines.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (time >= karaokeLines[middle].start) { active = middle; low = middle + 1; } else high = middle - 1;
+  }
+  const lastStarted = active;
+  if (active >= 0 && time > karaokeLines[active].end + 0.8 && (active + 1 >= karaokeLines.length || karaokeLines[active + 1].start - time > 0.8)) active = -1;
+  const changed = active !== karaokeIndex || lastStarted !== karaokeLastStarted;
   if (changed || force) {
+    const previous = karaokeIndex;
     karaokeIndex = active;
+    karaokeLastStarted = lastStarted;
     Array.from(karaokeLinesEl.children).forEach(function (lineEl, index) {
       lineEl.classList.toggle('active', index === active);
-      lineEl.classList.toggle('past', index < active);
-      paintKaraokeLine(lineEl, karaokeLines[index], time);
+      lineEl.classList.toggle('past', index < (active >= 0 ? active : lastStarted + 1));
     });
-    const activeEl = karaokeLinesEl.children[Math.max(0, active)];
-    if (activeEl) activeEl.scrollIntoView({ block: 'center', behavior: force ? 'auto' : 'smooth' });
+    if (force || previous < 0 || Math.abs(active - previous) > 1) {
+      Array.from(karaokeLinesEl.children).forEach(function (lineEl, index) { paintKaraokeLine(lineEl, karaokeLines[index], time); });
+    } else {
+      if (previous >= 0) paintKaraokeLine(karaokeLinesEl.children[previous], karaokeLines[previous], time);
+      if (active >= 0) paintKaraokeLine(karaokeLinesEl.children[active], karaokeLines[active], time);
+    }
+    const scrollIndex = active >= 0 ? active : Math.min(lastStarted + 1, karaokeLinesEl.children.length - 1);
+    const activeEl = karaokeLinesEl.children[Math.max(0, scrollIndex)];
+    if (activeEl) activeEl.scrollIntoView({ block: 'center', behavior: 'auto' });
     const claudeBadge = document.getElementById('claudeTheme');
     if (claudeBadge) {
       const showClaude = appSettings.karaokeMode === 'claude' && active >= 0 && activeEl;
@@ -3746,10 +3990,13 @@ audio.addEventListener('playing', function () {
   }
   function tick() {
     requestAnimationFrame(tick);
+    var tickNow = performance.now();
+    if (tick._last && tickNow - tick._last < 33) return;
+    tick._last = tickNow;
     if (!fxOverlay || fxOverlay.hidden || fxOverlay.dataset.mode !== 'claude' || typeof audio === 'undefined') return;
     var line = fxOverlay.querySelector('.k-line.active');
     if (line && line !== fxActiveLine) scan();
-    var now = audio.currentTime || 0;
+    var now = typeof lyricsSyncTime === 'function' ? lyricsSyncTime() : (audio.currentTime || 0);
     fxCandidates.forEach(function (word) {
       var start = Number(word.dataset.start);
       var end = Number(word.dataset.end);
@@ -4662,7 +4909,7 @@ audio.addEventListener('playing', function () {
       return;
     }
     if (placeholderKey) { placeholderKey = ''; clearLines(); }
-    const time = Math.max(0, audio.currentTime || 0);
+    const time = lyricsSyncTime();
     let index = 0;
     karaokeLines.forEach(function (line, lineIndex) { if (time >= line.start) index = lineIndex; });
     const key = requestedKey + '|' + karaokeLines.length;
