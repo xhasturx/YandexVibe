@@ -63,6 +63,7 @@ function rollback(pointer) {
 function selectOverlay() {
   let pointer = readPointer();
   if (!pointer) return null;
+  if (updateCore.compareVersions(pointer.version, app.getVersion()) <= 0) { removePointer(); return null; }
   if (pointer.pending && Number(pointer.attempts || 0) >= 2) pointer = rollback(pointer);
   if (!pointer) return null;
   let directory;

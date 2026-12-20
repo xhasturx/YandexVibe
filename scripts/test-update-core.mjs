@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -28,4 +29,14 @@ assert.throws(function () {
   core.validateManifest(bad, { version: '1.1.0', bootstrapVersion: 1, electronMajor: '35' });
 });
 assert.equal(core.validatePointer({ version: '1.1.0', files: files, previous: null }).version, '1.1.0');
+const appMain = fs.readFileSync(new URL('../app-main.js', import.meta.url), 'utf8');
+const publish = fs.readFileSync(new URL('./publish-release.mjs', import.meta.url), 'utf8');
+assert.ok(appMain.includes('prepareFullUpdate'));
+assert.ok(appMain.includes('installFullUpdate'));
+assert.ok(appMain.includes('autoUpdateOnStartup'));
+assert.ok(appMain.includes('PORTABLE_EXECUTABLE_FILE'));
+assert.ok(appMain.includes('fs.rmSync(updatePointerPath()'));
+assert.ok(!appMain.includes('fullUpdateRequired: true'));
+assert.ok(publish.includes('bootstrapHash'));
+assert.ok(publish.includes('pkg.build.files.filter'));
 console.log('update-core tests passed');

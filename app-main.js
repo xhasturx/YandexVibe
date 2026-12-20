@@ -206,6 +206,97 @@ async function downloadUpdateFile(url, destination, entry, onProgress) {
   }
   throw lastError;
 }
+function bundledBootstrapHash() {
+  try {
+    return crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(app.getAppPath(), 'main.js')))
+      .update(fs.readFileSync(path.join(app.getAppPath(), 'update-core.js')))
+      .digest('hex');
+  } catch (error) { return ''; }
+}
+async function prepareFullUpdate(baseResult, assets, version, releaseUrl, notes) {
+  const exeName = 'YandexVibe-' + version + '-windows-x64.exe';
+  let asset = assets[exeName];
+  if (!asset) asset = Object.values(assets).find(function (item) { return String(item.name || '').toLowerCase().endsWith('.exe'); });
+  if (!asset) throw new Error('В релизе ' + version + ' нет полной сборки приложения');
+  let sha256 = String(asset.digest || '').toLowerCase().replace('sha256:', '');
+  if (assets['SHA256SUMS.txt']) {
+    try {
+      const body = await httpsBuffer(assets['SHA256SUMS.txt'].browser_download_url, { maxBytes: 65536, timeout: 20000, headers: { 'User-Agent': 'YandexVibe/' + effectiveAppVersion() } });
+      body.toString('utf8').split(String.fromCharCode(10)).forEach(function (line) {
+        if (line.indexOf(asset.name) !== -1) {
+          const candidate = line.trim().split(' ')[0].toLowerCase();
+          if (candidate.length === 64) sha256 = candidate;
+        }
+      });
+    } catch (error) {}
+  }
+  if (sha256.length !== 64) throw new Error('Не удалось получить контрольную сумму полной сборки');
+  pendingUpdate = {
+    mode: 'full',
+    version: version,
+    full: { name: asset.name, url: asset.browser_download_url, size: Number(asset.size || 0), sha256: sha256 },
+    releaseUrl: releaseUrl,
+    notes: notes,
+    checkedAt: Date.now()
+  };
+  return Object.assign({}, baseResult, { fullUpdateRequired: false, mode: 'full', changedCount: 1, downloadSize: pendingUpdate.full.size });
+}
+async function installFullUpdate(update) {
+  const directory = path.join(app.getPath('temp'), 'YandexVibe-updates');
+  fs.mkdirSync(directory, { recursive: true });
+  const destination = path.join(directory, update.full.name);
+  const entry = { path: update.full.name, size: update.full.size, sha256: update.full.sha256 };
+  let ready = false;
+  try { ready = fs.statSync(destination).size === entry.size && sha256File(destination) === entry.sha256; } catch (error) {}
+  if (!ready) {
+    const temporary = destination + '.part-' + process.pid;
+    sendUpdateProgress({ phase: 'download', percent: 5, message: 'Скачиваю полную версию ' + update.version + '. Ничего делать не нужно.' });
+    await downloadUpdateFile(update.full.url, temporary, entry, function (received) {
+      sendUpdateProgress({ phase: 'download', percent: Math.min(92, Math.round(5 + received * 87 / entry.size)), message: 'Скачиваю полную версию ' + update.version + '. Ничего делать не нужно.' });
+    });
+    try { fs.rmSync(destination, { force: true }); } catch (error) {}
+    fs.renameSync(temporary, destination);
+  }
+  sendUpdateProgress({ phase: 'verify', percent: 95, message: 'Проверяю полную версию ' + update.version });
+  if (fs.statSync(destination).size !== entry.size || sha256File(destination) !== entry.sha256) throw new Error('Проверка полной сборки не пройдена');
+  try { fs.rmSync(updatePointerPath(), { force: true }); } catch (error) {}
+  const target = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  pendingUpdate = null;
+  lastUpdateResult = null;
+  lastUpdateCheckAt = 0;
+  sendUpdateProgress({ phase: 'restart', percent: 100, message: 'Обновление ' + update.version + ' готово. Перезапускаю приложение.' });
+  if (!target || !String(target).toLowerCase().endsWith('.exe')) {
+    const direct = spawn(destination, [], { detached: true, windowsHide: false, stdio: 'ignore' });
+    direct.unref();
+  } else {
+    const helper = path.join(directory, 'apply-update-' + process.pid + '.ps1');
+    const lines = [
+      'param([int]$ParentPid, [string]$Source, [string]$Target)',
+      '$deadline = (Get-Date).AddSeconds(90)',
+      'while ((Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }',
+      '$done = $false',
+      'for ($i = 0; $i -lt 80; $i++) { try { Copy-Item -LiteralPath $Source -Destination $Target -Force -ErrorAction Stop; $done = $true; break } catch { Start-Sleep -Milliseconds 500 } }',
+      'if ($done) { Start-Process -FilePath $Target } else { Start-Process -FilePath $Source }'
+    ];
+    fs.writeFileSync(helper, lines.join(String.fromCharCode(13) + String.fromCharCode(10)), 'utf8');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', helper, '-ParentPid', String(process.pid), '-Source', destination, '-Target', target], { detached: true, windowsHide: true, stdio: 'ignore' });
+    child.unref();
+  }
+  setTimeout(function () { app.exit(0); }, 800);
+  return { ok: true, version: update.version, restarting: true, mode: 'full' };
+}
+async function autoUpdateOnStartup() {
+  if (!app.isPackaged) return;
+  try {
+    const result = await checkForUpdates();
+    if (!result || !result.ok) { setTimeout(autoUpdateOnStartup, 15 * 60 * 1000); return; }
+    if (result.updateAvailable) {
+      const installed = await installUpdate();
+      if (!installed || !installed.ok) setTimeout(autoUpdateOnStartup, 30 * 60 * 1000);
+    }
+  } catch (error) { setTimeout(autoUpdateOnStartup, 15 * 60 * 1000); }
+}
 async function checkForUpdatesInternal() {
   const currentVersion = effectiveAppVersion();
   const release = await fetchUpdateJson('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest');
@@ -252,12 +343,12 @@ async function checkForUpdatesInternal() {
   } catch (rawError) {
     if (String(rawError && rawError.message || '').indexOf('полная версия') !== -1) {
       pendingUpdate = null;
-      return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
+      return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
     }
     const manifestAsset = assets['update-manifest.json'];
     if (!manifestAsset) {
       pendingUpdate = null;
-      return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
+      return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
     }
     try {
       const body = await httpsBuffer(manifestAsset.browser_download_url, {
@@ -272,18 +363,22 @@ async function checkForUpdatesInternal() {
     } catch (assetError) {
       if (String(assetError && assetError.message || '').indexOf('полная версия') !== -1) {
         pendingUpdate = null;
-        return Object.assign({}, baseResult, { fullUpdateRequired: true, changedCount: 0, downloadSize: 0 });
+        return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
       }
-      throw assetError;
+      return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
     }
+  }
+  if (manifest.bootstrapHash && bundledBootstrapHash() && manifest.bootstrapHash !== bundledBootstrapHash()) {
+    return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
   }
   const hashes = currentUpdateHashes();
   const changed = manifest.files.filter(function (entry) { return hashes[entry.path] !== entry.sha256; });
   for (const entry of changed) {
-    if (!downloadUrls[entry.path]) throw new Error('Не найден файл обновления ' + entry.path);
+    if (!downloadUrls[entry.path]) return prepareFullUpdate(baseResult, assets, version, releaseUrl, notes);
   }
   pendingUpdate = {
     version: version,
+    mode: 'overlay',
     manifest: manifest,
     downloadUrls: downloadUrls,
     changed: changed,
@@ -327,9 +422,10 @@ async function installUpdateInternal() {
     const result = await checkForUpdates();
     if (!result.ok) throw new Error(result.message || 'Не удалось проверить обновление');
     if (!result.updateAvailable) throw new Error('Новая версия уже установлена');
-    if (result.fullUpdateRequired) throw new Error('Для этого обновления нужна полная версия приложения');
   }
   const update = pendingUpdate;
+  if (!update) throw new Error('Обновление не подготовлено');
+  if (update.mode === 'full') return installFullUpdate(update);
   const root = updateRoot();
   const staging = path.join(root, 'staging-' + update.version + '-' + Date.now());
   const stagingFiles = path.join(staging, 'files');
@@ -2575,7 +2671,7 @@ if (!singleInstanceLock) {
       mainWindow.focus();
     }
   });
-app.whenReady().then(function () { createWindow(); setTimeout(function () { try { ensureAsrStream(); } catch (error) {} }, 1200); });
+app.whenReady().then(function () { createWindow(); setTimeout(function () { try { ensureAsrStream(); } catch (error) {} }, 1200); setTimeout(autoUpdateOnStartup, 5000); setInterval(autoUpdateOnStartup, 6 * 60 * 60 * 1000); });
 }
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

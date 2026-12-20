@@ -14,3 +14,4 @@ Thumbs.db
 .release-notes.md
 .yv-cache/
 *-yandexvibe-asr.wav
+electron-builder.local.json

@@ -10,7 +10,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-35-47848F?style=flat-square)
-![Версия](https://img.shields.io/badge/version-1.1.1-FFEE00?style=flat-square&labelColor=110503)
+![Версия](https://img.shields.io/badge/version-1.1.2-FFEE00?style=flat-square&labelColor=110503)
 ![Статус](https://img.shields.io/badge/status-release-30d158?style=flat-square)
 ![Лицензия](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
 

@@ -1,34 +1,16 @@
 {
   "schemaVersion": 1,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "bootstrapVersion": 1,
   "electronVersion": "35.7.5",
-  "generatedAt": "2026-12-20T00:21:30.181Z",
+  "bootstrapHash": "64305f7bfe53c09e7758ac4665ea0026569e9286d1a66aea5fd3407ee8e680dc",
+  "full": {
+    "asset": "YandexVibe-1.1.2-windows-x64.exe",
+    "sha256": "4c235c83fd6cf189643f599ec04e88b36e99bb6387df7a43ce741be939afe6d1",
+    "size": 84333702
+  },
+  "generatedAt": "2026-12-20T00:34:19.635Z",
   "files": [
-    {
-      "path": "app-main.js",
-      "asset": "update-app-main.js",
-      "sha256": "e1318571a877b31e3b5b43c0c4d5a2441201652751c8ac12bcc499f58ff53c6f",
-      "size": 130602
-    },
-    {
-      "path": "plugin-core.js",
-      "asset": "update-plugin-core.js",
-      "sha256": "545956edc6c8728c3d637c82f90b5b8d0a8f756d89652615e7e1f90a284cac0e",
-      "size": 29449
-    },
-    {
-      "path": "update-core.js",
-      "asset": "update-update-core.js",
-      "sha256": "b8827630af80235717e332e711367fb204b89df7ab985b3e1eea8ccb2431a6df",
-      "size": 3461
-    },
-    {
-      "path": "preload.js",
-      "asset": "update-preload.js",
-      "sha256": "eb1e1ee720dd2d00261eb7492d520133991d9a39ecb6a1b3887a49375f9d5ff2",
-      "size": 3360
-    },
     {
       "path": "index.html",
       "asset": "update-index.html",
@@ -44,8 +26,32 @@
     {
       "path": "app.js",
       "asset": "update-app.js",
-      "sha256": "9397c31c5c0fe866ed9b5a1d4d430e29aa8a85233526a6a822fc230654c26368",
-      "size": 297139
+      "sha256": "24cad6f2e05102ebc5269b93c0b7a0e8230aba9dc68630781b066130dbef96a9",
+      "size": 297162
+    },
+    {
+      "path": "update-core.js",
+      "asset": "update-update-core.js",
+      "sha256": "b8827630af80235717e332e711367fb204b89df7ab985b3e1eea8ccb2431a6df",
+      "size": 3461
+    },
+    {
+      "path": "app-main.js",
+      "asset": "update-app-main.js",
+      "sha256": "8cf8d7b19f5f1ce037244b20a2ce590bf6bf8925f6ad5a475c39ee95a01036ff",
+      "size": 136585
+    },
+    {
+      "path": "plugin-core.js",
+      "asset": "update-plugin-core.js",
+      "sha256": "545956edc6c8728c3d637c82f90b5b8d0a8f756d89652615e7e1f90a284cac0e",
+      "size": 29449
+    },
+    {
+      "path": "preload.js",
+      "asset": "update-preload.js",
+      "sha256": "eb1e1ee720dd2d00261eb7492d520133991d9a39ecb6a1b3887a49375f9d5ff2",
+      "size": 3360
     },
     {
       "path": "asr_align.py",

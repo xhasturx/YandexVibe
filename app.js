@@ -1983,8 +1983,8 @@ if (checkUpdateButton) {
         updateNotes.hidden = false;
       }
       if (result.fullUpdateRequired) {
-        updateStatus.textContent = 'Вышла версия ' + result.latestVersion + '. Для неё нужна полная сборка приложения.';
-        openReleaseButton.hidden = false;
+        updateStatus.textContent = 'Вышла версия ' + result.latestVersion + '. Приложение само скачает и установит полную сборку.';
+        installUpdateButton.hidden = false;
         return;
       }
       updateStatus.textContent = 'Вышла версия ' + result.latestVersion + '. Изменилось файлов ' + result.changedCount + '. Размер загрузки ' + formatUpdateSize(result.downloadSize) + '.';

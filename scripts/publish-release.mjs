@@ -75,20 +75,33 @@ fs.writeFileSync('CHANGELOG.md', changelog, 'utf8');
 
 run('npm install --package-lock-only --ignore-scripts');
 run('npm run check');
-run('npm run dist', { env: Object.assign({}, process.env, { NODE_OPTIONS: '--max-old-space-size=8192' }) });
+const localElectronDist = path.join(root, 'node_modules', 'electron', 'dist');
+if (fs.existsSync(path.join(localElectronDist, 'electron.exe'))) {
+  const builderConfig = JSON.parse(JSON.stringify(pkg.build));
+  builderConfig.electronDist = localElectronDist;
+  builderConfig.electronVersion = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
+  builderConfig.npmRebuild = false;
+  builderConfig.buildDependenciesFromSource = false;
+  fs.writeFileSync('electron-builder.local.json', JSON.stringify(builderConfig, null, 2));
+  run('npx electron-builder --win portable --config electron-builder.local.json', { env: Object.assign({}, process.env, { NODE_OPTIONS: '--max-old-space-size=8192', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }) });
+} else {
+  run('npm run dist', { env: Object.assign({}, process.env, { NODE_OPTIONS: '--max-old-space-size=8192' }) });
+}
 
 const exeName = 'YandexVibe-' + next + '-windows-x64.exe';
 const exePath = path.join('dist', exeName);
 if (!fs.existsSync(exePath)) throw new Error('Не найдена собранная версия ' + exePath);
 const hash = crypto.createHash('sha256').update(fs.readFileSync(exePath)).digest('hex');
 fs.writeFileSync(path.join('dist', 'SHA256SUMS.txt'), hash + '  ' + exeName + '\n', 'utf8');
-const updateFiles = ['app-main.js', 'plugin-core.js', 'update-core.js', 'preload.js', 'index.html', 'styles.css', 'app.js', 'asr_align.py'];
+const updateFiles = pkg.build.files.filter(function (file) { return ['main.js', 'README.md', 'LICENSE'].indexOf(file) === -1; });
 const electronPackage = JSON.parse(fs.readFileSync(path.join('node_modules', 'electron', 'package.json'), 'utf8'));
 const updateManifest = {
   schemaVersion: 1,
   version: next,
-  bootstrapVersion: 1,
+  bootstrapVersion: pkg.dependencies && Object.keys(pkg.dependencies).length ? 2 : 1,
   electronVersion: electronPackage.version,
+  bootstrapHash: crypto.createHash('sha256').update(fs.readFileSync('main.js')).update(fs.readFileSync('update-core.js')).digest('hex'),
+  full: { asset: exeName, sha256: hash, size: fs.statSync(exePath).size },
   generatedAt: new Date().toISOString(),
   files: updateFiles.map(function (file) {
     const content = fs.readFileSync(file);
