@@ -91,12 +91,12 @@ def collect_faster(audio, model_name, language):
         segments, info = model.transcribe(
             audio_variant,
             language=language,
-            beam_size=8,
-            best_of=5,
+            beam_size=5,
+            best_of=1,
             patience=1.2,
             length_penalty=1.0,
             repetition_penalty=1.05,
-            temperature=[0.0, 0.2, 0.4],
+            temperature=0.0,
             compression_ratio_threshold=2.4,
             log_prob_threshold=-1.0,
             no_speech_threshold=0.6,
@@ -114,7 +114,7 @@ def collect_faster(audio, model_name, language):
         duration = max(duration, float(getattr(info, 'duration', 0) or 0))
         merged = merge_passes(passes)
         coverage = max([word['end'] for word in merged], default=0) / duration if duration else 0
-        if pass_index >= 1 and len(merged) >= max(80, duration * 0.45) and coverage >= 0.82:
+        if len(merged) >= max(80, duration * 0.45) and coverage >= 0.82:
             break
     clean_words = [{
         'word': word['word'],
@@ -179,11 +179,18 @@ def preprocess_audio(audio):
 
 def stream_main():
     import os
+    try:
+        sys.stdin.reconfigure(encoding='utf-8')
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
     from faster_whisper import WhisperModel
     from faster_whisper.audio import decode_audio
 
     model_name = resolve_model(os.environ.get('YANDEXVIBE_ASR_MODEL', 'auto'))
     if model_name not in ('medium', 'small', 'base', 'large-v3'):
+        model_name = 'medium'
+    if model_name == 'large-v3' and os.environ.get('YANDEXVIBE_ASR_MODEL', 'auto') == 'auto':
         model_name = 'medium'
     try:
         model = WhisperModel(model_name, device='cuda', compute_type='float16')

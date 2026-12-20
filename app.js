@@ -10,6 +10,7 @@ style.textContent = '.thumb.has-cover,.cover.has-cover{background-size:cover;bac
 document.head.appendChild(style);
 
 let queue = [];
+let oceanActive = false;
 let homeTracks = [];
 let homeYandexTracks = [];
 let homeSoundCloudTracks = [];
@@ -69,7 +70,17 @@ function beginLyricsSyncGate(track) {
   const played = lyricsSyncGate.trackId === trackId ? Boolean(lyricsSyncGate.played) : false;
   let resolveGate = null;
   const promise = new Promise(function (resolve) { resolveGate = resolve; });
-  lyricsSyncGate = { trackId: trackId, status: 'waiting', promise: promise, resolve: resolveGate, loadStarted: false, played: played };
+  const gate = { trackId: trackId, status: 'waiting', promise: promise, resolve: resolveGate, loadStarted: false, played: played, timer: null };
+  gate.timer = setTimeout(function () {
+    if (lyricsSyncGate !== gate || gate.status !== 'waiting') return;
+    gate.status = 'timeout';
+    const resolveTimeout = gate.resolve;
+    gate.resolve = null;
+    const statusEl = document.getElementById('accountStatus');
+    if (statusEl) statusEl.textContent = 'запускаю трек, синхронизация продолжится в фоне';
+    if (resolveTimeout) resolveTimeout(false);
+  }, 18000);
+  lyricsSyncGate = gate;
   return promise;
 }
 function markLyricsSyncGate(trackId, status) {
@@ -80,6 +91,7 @@ function markLyricsSyncGate(trackId, status) {
     return;
   }
   if (lyricsSyncGate.status === 'waiting') {
+    if (lyricsSyncGate.timer) clearTimeout(lyricsSyncGate.timer);
     lyricsSyncGate.status = status;
     const resolveGate = lyricsSyncGate.resolve;
     lyricsSyncGate.resolve = null;
@@ -98,7 +110,7 @@ function markLyricsPlaybackStarted(trackId) {
 function ensureLyricsSynchronized(track) {
   if (!track) return Promise.resolve(false);
   const trackId = String(track.id);
-  if (lyricsSyncGate.trackId === trackId && (lyricsSyncGate.status === 'ready' || lyricsSyncGate.played)) return Promise.resolve(true);
+  if (lyricsSyncGate.trackId === trackId && (lyricsSyncGate.status === 'ready' || lyricsSyncGate.status === 'timeout' || lyricsSyncGate.played)) return Promise.resolve(true);
   const promise = beginLyricsSyncGate(track);
   if (!lyricsSyncGate.loadStarted) loadLyrics(track).catch(function () { markLyricsSyncGate(trackId, 'failed'); });
   return promise;
@@ -353,10 +365,10 @@ function renderList(container, list, emptyText) {
     waveBtn.className = 'track-wave-btn';
     if (track.source === 'soundcloud') waveBtn.style.display = 'none';
     waveBtn.title = 'Запустить Мою волну по этому треку';
-    waveBtn.setAttribute('aria-label', 'Моя волна по треку. ' + track.title);
+    waveBtn.setAttribute('aria-label', 'Вайб-океан по треку. ' + track.title);
     const waveLabel = document.createElement('span');
     waveLabel.className = 'track-wave-label';
-    waveLabel.textContent = '✦ Моя волна по треку';
+    waveLabel.textContent = '✦ Вайб-океан по треку';
     waveBtn.appendChild(waveLabel);
     waveBtn.addEventListener('click', function (event) { event.preventDefault(); event.stopPropagation(); loadWaveByTrack(track); });
     row.insertBefore(waveBtn, row.children[1] || null);
@@ -539,11 +551,13 @@ document.getElementById('collectionBack').addEventListener('click', function () 
 document.getElementById('collectionPlayAll').addEventListener('click', function () {
   if (!collectionTracks.length) return;
   waveActive = false;
+  oceanActive = false;
   queue = collectionTracks.slice();
   loadTrack(0, true);
 });
 function setQueue(tracks, title, autoplay, isWave) {
   waveActive = Boolean(isWave);
+  oceanActive = Boolean(isWave && oceanActive);
   queue = tracks.filter(Boolean);
   current = autoplay && queue.length ? 0 : -1;
   if (title) document.getElementById('homeTracksTitle').textContent = title;
@@ -1039,7 +1053,7 @@ async function maybeAnalyzeCurrentTrack() {
       ensureAudioGraph();
       await audio.play();
       setPlaying(true);
-      accountStatus.textContent = waveActive ? 'Моя волна играет' : 'подключено';
+      accountStatus.textContent = waveActive ? 'Вайб-океан играет' : 'подключено';
     } catch (error) {}
   }
 }
@@ -1087,20 +1101,17 @@ async function loadTrack(index, autoplay) {
   }
   const lyricsReadyPromise = ensureLyricsSynchronized(track);
 
-  if (waveActive && !track.waveSeed && appSettings.waveLanguage && appSettings.waveLanguage !== 'any') {
+  if (waveActive && appSettings.waveLanguage && appSettings.waveLanguage !== 'any') {
     let detectedLanguage = 'unknown';
-    try { detectedLanguage = await withTimeout(detectActualWaveLanguage(null, track), 700); } catch (error) {}
+    try { const metadataLanguage = detectWaveTrackLanguage(null, track); const actualLanguage = track.source === 'soundcloud' ? 'unknown' : await withTimeout(detectActualWaveLanguage(null, track), 2200); detectedLanguage = actualLanguage !== 'unknown' ? actualLanguage : metadataLanguage; if (actualLanguage !== 'unknown') track.actualLanguage = actualLanguage; } catch (error) { detectedLanguage = detectWaveTrackLanguage(null, track); }
     if (seq !== loadSeq) return;
-    if (detectedLanguage !== 'unknown' && detectedLanguage !== appSettings.waveLanguage && consecutiveLoadFailures < 10) {
+    if (detectedLanguage !== appSettings.waveLanguage && consecutiveLoadFailures < 40) {
       consecutiveLoadFailures++;
       trackLoading = false;
       accountStatus.textContent = 'пропускаю трек не на выбранном языке';
       setTimeout(function () { if (seq === loadSeq && queue[current] === track) nextTrack(true, 'skip'); }, 250);
       return;
     }
-  }
-  if (track.source !== 'soundcloud' && shouldWhisperAnalyze(track) && !whisperLyricsCache.has(whisperTrackKey(track))) {
-    analyzeTrackWithWhisper(track).catch(function () {});
   }
   accountStatus.textContent = track.source === 'soundcloud' ? 'готовлю трек SoundCloud, первый запуск может занять несколько секунд' : 'загружаю трек';
   try {
@@ -1124,12 +1135,12 @@ async function loadTrack(index, autoplay) {
     ensureAudioGraph();
     if (typeof audioContext !== 'undefined' && audioContext && audioContext.state === 'suspended') { try { await audioContext.resume(); } catch (error) {} }
     if (isLyricsSyncWaiting(track)) accountStatus.textContent = 'синхронизирую текст с треком, запуск после готовности';
-    await lyricsReadyPromise;
+    await (track.source === 'soundcloud' ? Promise.race([lyricsReadyPromise, new Promise(function (resolve) { setTimeout(resolve, 3000); })]) : lyricsReadyPromise);
     if (seq !== loadSeq) {
       if (loadedAudioTrackId === String(track.id)) unloadAudio();
       return;
     }
-    await withTimeout(audio.play(), 12000);
+    await withTimeout(audio.play(), track.source === 'soundcloud' ? 25000 : 12000);
     if (seq !== loadSeq) {
       if (loadedAudioTrackId === String(track.id)) unloadAudio();
       return;
@@ -1137,7 +1148,8 @@ async function loadTrack(index, autoplay) {
     trackLoading = false;
     consecutiveLoadFailures = 0;
     setPlaying(true);
-    accountStatus.textContent = waveActive ? 'Моя волна играет' : 'подключено';
+    try { const upcoming = queue.slice(current + 1, current + 4).find(function (item) { return item && item.source === 'soundcloud'; }); if (upcoming && window.desktopAPI && window.desktopAPI.getStreamUrl) window.desktopAPI.getStreamUrl(token(), upcoming).catch(function () {}); } catch (error) {}
+    accountStatus.textContent = waveActive ? 'Вайб-океан играет' : 'подключено';
   } catch (error) {
     if (seq !== loadSeq) return;
     unloadAudio();
@@ -1145,7 +1157,7 @@ async function loadTrack(index, autoplay) {
     setPlaying(false);
     consecutiveLoadFailures++;
     accountStatus.textContent = track.source === 'soundcloud' ? 'не удалось включить трек SoundCloud, нажми на него ещё раз' : 'не удалось включить трек';
-    if (autoplay && track.source !== 'soundcloud' && queue.length > 1 && consecutiveLoadFailures <= 5) {
+    if (autoplay && queue.length > 1 && consecutiveLoadFailures <= 8) {
       setTimeout(function () {
         if (seq === loadSeq && queue[current] === track) nextTrack(true, 'skip');
       }, 700);
@@ -1173,7 +1185,7 @@ playBtn.addEventListener('click', async function () {
     trackLoading = true;
     if (isLyricsSyncWaiting(track) || lyricsSyncGate.trackId !== String(track.id) || lyricsSyncGate.status !== 'ready') accountStatus.textContent = 'синхронизирую текст с треком, запуск после готовности';
     await ensureLyricsSynchronized(track);
-    if (seq !== loadSeq || queue[current] !== track || loadedAudioTrackId !== String(track.id)) return;
+    if (seq !== loadSeq || queue[current] !== track || loadedAudioTrackId !== String(track.id)) { trackLoading = false; return; }
     trackLoading = false;
     ensureAudioGraph();
     audio.play().catch(function () {});
@@ -1306,21 +1318,28 @@ searchInput.addEventListener('input', function () {
 });
 async function fetchTracks(ids) {
   if (!ids.length) return [];
-  try {
-    const body = ids.map(function (id) { return 'track-ids=' + encodeURIComponent(id); }).join('&');
-    const result = await api('/tracks', 'POST', body);
-    if (Array.isArray(result) && result.length) return result.map(trackFromApi).filter(Boolean);
-  } catch (error) {}
   const tracks = [];
-  for (let start = 0; start < ids.length; start += 10) {
-    const batch = ids.slice(start, start + 10);
-    const results = await Promise.allSettled(batch.map(function (id) { return api('/tracks/' + encodeURIComponent(id)); }));
-    results.forEach(function (result) {
-      if (result.status === 'fulfilled' && Array.isArray(result.value) && result.value.length) {
-        const track = trackFromApi(result.value[0]);
-        if (track) tracks.push(track);
+  for (let start = 0; start < ids.length; start += 100) {
+    const batch = ids.slice(start, start + 100);
+    let loaded = [];
+    try {
+      const body = batch.map(function (id) { return 'track-ids=' + encodeURIComponent(id); }).join('&');
+      const result = await api('/tracks', 'POST', body);
+      if (Array.isArray(result) && result.length) loaded = result.map(trackFromApi).filter(Boolean);
+    } catch (error) {}
+    if (!loaded.length) {
+      for (let i = 0; i < batch.length; i += 10) {
+        const part = batch.slice(i, i + 10);
+        const results = await Promise.allSettled(part.map(function (id) { return api('/tracks/' + encodeURIComponent(id)); }));
+        results.forEach(function (result) {
+          if (result.status === 'fulfilled' && Array.isArray(result.value) && result.value.length) {
+            const track = trackFromApi(result.value[0]);
+            if (track) loaded.push(track);
+          }
+        });
       }
-    });
+    }
+    loaded.forEach(function (track) { tracks.push(track); });
   }
   return tracks;
 }
@@ -1332,7 +1351,7 @@ async function loadLiked() {
     likedIds.add(String(item.id));
     if (item.albumId) likedIds.add(String(item.id) + ':' + item.albumId);
   });
-  const ids = items.slice(0, 60).map(function (item) { return String(item.id) + (item.albumId ? ':' + item.albumId : ''); });
+  const ids = items.slice(0, 1000).map(function (item) { return String(item.id) + (item.albumId ? ':' + item.albumId : ''); });
   likedTracks = await fetchTracks(ids);
   likedTracks.forEach(function (track) { track.liked = true; });
   return items.length;
@@ -1681,6 +1700,7 @@ if (window.desktopAPI && window.desktopAPI.onLyricsAligned) {
       });
       karaokeLines._whisperPartial = true;
       if (sourceEl) sourceEl.textContent = payload.coveredUntil ? 'Whisper проверяет слова впереди · готово до ' + formatTime(payload.coveredUntil) : 'Whisper проверяет слова по аудио';
+      if ((payload.coveredUntil || 0) >= 12 || payload.wordTimes.length >= 8) markLyricsSyncGate(track.id, 'ready');
       updateKaraoke(false);
       return;
     }
@@ -1689,7 +1709,7 @@ if (window.desktopAPI && window.desktopAPI.onLyricsAligned) {
     const alignedLines = parseLyrics(payload.text, track);
     const sameShape = alignedLines.length === karaokeLines.length && alignedLines.every(function (line, i) { return line.words && karaokeLines[i].words && line.words.length === karaokeLines[i].words.length; });
     karaokeLines = alignedLines;
-    if (!payload.partialText) markLyricsSyncGate(track.id, alignedLines.length ? 'ready' : 'failed');
+    if (!payload.partialText || (payload.coveredUntil || 0) >= 12) markLyricsSyncGate(track.id, alignedLines.length ? 'ready' : 'failed');
     if (sourceEl) sourceEl.textContent = payload.partialText ? 'Whisper проверяет слова впереди · готово до ' + formatTime(payload.coveredUntil || 0) : (Number(payload.confidence) >= 0.35 ? 'Слова синхронизированы по аудио' : 'Тайминги слов рассчитаны по строкам');
     document.getElementById('lyricsText').textContent = karaokeLines.map(function (line) { return line.text; }).join(String.fromCharCode(10));
     if (!karaokeOverlay.hidden) {
@@ -1726,6 +1746,7 @@ async function loadLyrics(track) {
   const gateTrackId = String(track.id);
   if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'waiting' && lyricsSyncGate.loadStarted) return lyricsSyncGate.promise;
   if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'ready' && karaokeLines.length) return Promise.resolve(true);
+  if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'timeout') return Promise.resolve(false);
   beginLyricsSyncGate(track);
   lyricsSyncGate.loadStarted = true;
   lyricsLoadedTrackId = String(track.id);
@@ -1767,7 +1788,7 @@ async function loadLyrics(track) {
       markLyricsSyncGate(track.id, 'ready');
       if (window.desktopAPI && window.desktopAPI.cancelLyricsPrime) window.desktopAPI.cancelLyricsPrime(track.id);
     } else if (lyricsSyncGate.trackId === gateTrackId && lyricsSyncGate.status === 'failed') pendingAlignmentTrackId = '';
-    else { pendingAlignmentTrackId = String(track.id); const sourceEl = document.getElementById('karaokeSource'); if (sourceEl && karaokeLines.length) sourceEl.textContent = (sourceEl.textContent ? sourceEl.textContent + ' · ' : '') + 'синхронизирую слова по аудио…'; }
+    else { pendingAlignmentTrackId = String(track.id); if (result.synced && karaokeLines.length) markLyricsSyncGate(track.id, 'ready'); const sourceEl = document.getElementById('karaokeSource'); if (sourceEl && karaokeLines.length) sourceEl.textContent = (sourceEl.textContent ? sourceEl.textContent + ' · ' : '') + 'синхронизирую слова по аудио…'; }
   } catch (error) {
     if (seq !== lyricsSeq) return;
     markLyricsSyncGate(track.id, 'failed');
@@ -2228,6 +2249,7 @@ async function refreshKnownWaveTracks(force) {
 }
 async function sendWaveFeedback(type, track, seconds) {
   try {
+    if (track && track.source === 'soundcloud') return false;
     const params = new URLSearchParams();
     params.set('type', type);
     params.set('timestamp', new Date().toISOString());
@@ -2329,7 +2351,7 @@ document.querySelectorAll('[data-pref]').forEach(function (button) {
     appSettings[pref] = button.dataset.value;
     applyAppSettings();
     if (pref === 'karaokeMode' && karaokeLines.length) renderKaraoke(queue[current]);
-    if (pref.indexOf('wave') === 0) { if (waveActive) refreshWaveAfterSettings(); else applyWaveSettings(); }
+    if (pref.indexOf('wave') === 0) { try { if (pref === 'waveMood') oceanSettings.mood = appSettings.waveMood; if (pref === 'waveDiversity') oceanSettings.diversity = appSettings.waveDiversity; if (pref === 'waveLanguage') oceanSettings.language = appSettings.waveLanguage; oceanSave(); } catch (error) {} if (typeof oceanActive !== 'undefined' && oceanActive) restartOceanWithSettings(0); else if (waveActive) refreshWaveAfterSettings(); else applyWaveSettings(); }
   });
 });
 
@@ -2349,7 +2371,7 @@ if (waveSkipKnownToggle) {
         accountStatus.textContent = 'Моя волна пропускает известные треки';
       }
     } else if (waveActive) {
-      accountStatus.textContent = 'Моя волна играет';
+      accountStatus.textContent = 'Вайб-океан играет';
     }
   });
 }
@@ -2472,13 +2494,14 @@ function detectLyricsTextLanguage(text) {
   const latin = (value.match(/[a-z]/gi) || []).length;
   const total = cyrillic + latin;
   if (total < 30) return 'unknown';
-  if (cyrillic / total >= 0.2) return 'ru';
-  if (latin / total >= 0.85) return 'en';
+  if (cyrillic / total >= 0.45) return 'ru';
+  if (latin / total >= 0.65) return 'en';
   return 'unknown';
 }
 async function detectActualWaveLanguage(raw, track) {
   if (!track) return 'unknown';
-  const key = String(track.rawId || track.id || '').split(':')[0];
+  const rawKey = String(track.rawId || track.id || '');
+  const key = rawKey.indexOf('sc:') === 0 ? rawKey : rawKey.split(':')[0];
   if (key && waveActualLanguageCache.has(key)) return waveActualLanguageCache.get(key);
   let detected = 'unknown';
   try {
@@ -2507,7 +2530,7 @@ async function filterWaveTracksByActualLanguage(tracks, allowUnknown) {
     while (cursor < tracks.length) {
       const index = cursor++;
       let detected = 'unknown'; try { detected = await withTimeout(detectActualWaveLanguage(null, tracks[index]), 1200); } catch (error) {}
-      keep[index] = detected === wanted || (allowUnknown && detected === 'unknown');
+      if (detected !== 'unknown') tracks[index].actualLanguage = detected; keep[index] = detected === wanted || (allowUnknown && detected === 'unknown');
     }
   }
   const workers = [];
@@ -2526,8 +2549,10 @@ function detectWaveTrackLanguage(raw, track) {
     addPart(track.albumTitle);
     addPart(track.album);
     addPart(track.genre);
+    addPart(track.tagList);
     addExplicit(track.language);
     addExplicit(track.genre);
+    addExplicit(track.tagList);
     if (Array.isArray(track.artists)) track.artists.forEach(function (artist) { addPart(artist && artist.name); });
   }
   if (raw) {
@@ -2668,7 +2693,8 @@ async function fetchWaveBatch(target, append, options) {
   const maxRounds = options.maxRounds ? options.maxRounds : 10;
   const budgetMs = options.budgetMs ? options.budgetMs : 15000;
   const fetchStartedAt = Date.now();
-  let lastId = append && queue.length ? String(queue[queue.length - 1].rawId || queue[queue.length - 1].id).split(':')[0] : (waveSeedId || (options.ignoreHistory ? null : (waveHistoryIds[0] ? String(waveHistoryIds[0]).split(':')[0] : null)));
+  const lastYandexTrack = queue.slice().reverse().find(function (item) { return item && item.source !== 'soundcloud'; });
+  let lastId = append && lastYandexTrack ? String(lastYandexTrack.rawId || lastYandexTrack.id).split(':')[0] : (waveSeedId || (options.ignoreHistory ? null : (waveHistoryIds[0] && String(waveHistoryIds[0]).indexOf('sc:') !== 0 ? String(waveHistoryIds[0]).split(':')[0] : null)));
   let lastSignature = '';
   let repeated = 0;
   let errors = 0;
@@ -2742,13 +2768,14 @@ async function appendWaveTracks(target) {
   waveFetching = true;
   try {
     let more = await fetchWaveBatch(target || 16, true, { maxRounds: 10, budgetMs: 10000 });
-    if (!more.length) more = await fetchWaveBatch(target || 16, true, { maxRounds: 16, budgetMs: 15000, allowUnknownLanguage: true, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true });
+    if (!more.length) more = await fetchWaveBatch(target || 16, true, { maxRounds: 16, budgetMs: 15000, allowUnknownLanguage: !(appSettings.waveLanguage && appSettings.waveLanguage !== 'any'), ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true });
     if (more.length) { queue = queue.concat(more); renderMain(); }
     return more.length;
   } finally { waveFetching = false; }
 }
 
 async function refreshWaveAfterSettings() {
+  if (oceanActive && waveActive) { queue = queue.slice(0, current + 1); renderMain(); await appendWaveTracks(20); accountStatus.textContent = 'Вайб-океан играет с новыми настройками'; return; }
   const appliedPromise = applyWaveSettings();
   if (!waveActive) return;
   const currentTrack = queue[current];
@@ -2770,13 +2797,13 @@ async function refreshWaveAfterSettings() {
     const tracks = await fetchWaveBatch(6, true, { maxRounds: 24, budgetMs: 15000 });
     if (tracks.length) {
       setQueue(tracks, 'Моя волна', true, true);
-      accountStatus.textContent = 'Моя волна играет с новыми настройками';
+      accountStatus.textContent = 'Вайб-океан играет с новыми настройками';
       appendWaveTracks(24);
       return;
     }
   }
   appendWaveTracks(24);
-  accountStatus.textContent = 'Моя волна играет с новыми настройками';
+  accountStatus.textContent = 'Вайб-океан играет с новыми настройками';
 }
 
 async function loadWave() {
@@ -2794,7 +2821,7 @@ async function loadWave() {
       ['shuffleBtn', 'repeatBtn'].forEach(function (id) { const btn = document.getElementById(id); if (btn) { btn.classList.remove('on'); btn.setAttribute('aria-pressed', 'false'); } });
       sendWaveFeedback('radioStarted', reserveTracks[0], 0);
       setQueue(reserveTracks.slice(0, 12), 'Моя волна', true, true);
-      accountStatus.textContent = 'Моя волна играет';
+      accountStatus.textContent = 'Вайб-океан играет';
       appendWaveTracks(24);
       return;
     }
@@ -2803,16 +2830,16 @@ async function loadWave() {
   if (waveExcludeIds.size > 1000) waveExcludeIds = new Set(Array.from(waveExcludeIds).slice(-1000));
   await Promise.race([applyWaveSettings(), new Promise(function (resolve) { setTimeout(resolve, 600); })]);
   let tracks = await fetchWaveBatch(appSettings.waveLanguage === 'any' ? 6 : 3, false, { maxRounds: 5, budgetMs: 4000 });
-  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 6, budgetMs: 4500, allowUnknownLanguage: true, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true });
-  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 8, budgetMs: 5000, allowUnknownLanguage: true, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true }); // резервная проверка языка
+  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 6, budgetMs: 4500, allowUnknownLanguage: !(appSettings.waveLanguage && appSettings.waveLanguage !== 'any'), ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true });
+  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 8, budgetMs: 5000, allowUnknownLanguage: !(appSettings.waveLanguage && appSettings.waveLanguage !== 'any'), ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true }); // резервная проверка языка
   if (!tracks.length) {
-    accountStatus.textContent = queue[current] && loadedAudioTrackId === String(queue[current].id) && !audio.paused ? 'Моя волна играет' : 'не удалось загрузить волну';
+    accountStatus.textContent = queue[current] && loadedAudioTrackId === String(queue[current].id) && !audio.paused ? 'Вайб-океан играет' : 'не удалось загрузить волну';
     return;
   }
   ['shuffleBtn', 'repeatBtn'].forEach(function (id) { const btn = document.getElementById(id); if (btn) { btn.classList.remove('on'); btn.setAttribute('aria-pressed', 'false'); } });
   await Promise.race([sendWaveFeedback('radioStarted', tracks[0], 0), new Promise(function (resolve) { setTimeout(resolve, 600); })]);
   setQueue(tracks, 'Моя волна', true, true);
-  accountStatus.textContent = 'Моя волна играет';
+  accountStatus.textContent = 'Вайб-океан играет';
   appendWaveTracks(24);
 }
 
@@ -2827,7 +2854,7 @@ function showTrackWaveMenu(event, track) {
   btn.className = 'track-wave-btn track-wave-menu-btn';
   const label = document.createElement('span');
   label.className = 'track-wave-label';
-  label.textContent = '✦ Моя волна по треку';
+  label.textContent = '✦ Вайб-океан по треку';
   btn.appendChild(label);
   btn.addEventListener('click', function (clickEvent) { clickEvent.stopPropagation(); menu.remove(); loadWaveByTrack(track); });
   menu.appendChild(btn);
@@ -2871,10 +2898,11 @@ function showTrackWaveMenu(event, track) {
 async function loadWaveByTrack(track) {
   if (!isReal()) return openModal();
   if (!track) return;
+  oceanActive = false;
   const seedId = String(track.rawId || track.id || '').split(':')[0];
   if (!seedId) return;
   showView('home');
-  accountStatus.textContent = 'загружаю волну по треку';
+  accountStatus.textContent = 'загружаю океан по треку';
   waveStation = 'track:' + seedId;
   waveSeedId = seedId;
   let tracks = await fetchWaveBatch(6, false, { maxRounds: 16, budgetMs: 10000 });
@@ -2883,18 +2911,18 @@ async function loadWaveByTrack(track) {
     waveSeedId = seedId;
     tracks = await fetchWaveBatch(6, false, { maxRounds: 16, budgetMs: 10000 });
   }
-  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 16, budgetMs: 10000, allowUnknownLanguage: true, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true });
+  if (!tracks.length) tracks = await fetchWaveBatch(6, false, { maxRounds: 16, budgetMs: 10000, allowUnknownLanguage: !(appSettings.waveLanguage && appSettings.waveLanguage !== 'any'), ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true, ignoreQueue: true });
   const seen = new Set([String(track.id), seedId]);
   const queueTracks = [Object.assign({}, track, { waveSeed: true })].concat(tracks.filter(function (item) { return item && !seen.has(String(item.id)) && !seen.has(String(item.rawId || '')); }));
   if (queueTracks.length < 2) {
-    accountStatus.textContent = 'не удалось загрузить волну по треку';
+    accountStatus.textContent = 'не удалось загрузить океан по треку';
     return;
   }
   ['shuffleBtn', 'repeatBtn'].forEach(function (id) { const btn = document.getElementById(id); if (btn) { btn.classList.remove('on'); btn.setAttribute('aria-pressed', 'false'); } });
   await Promise.race([sendWaveFeedback('radioStarted', track, 0), new Promise(function (resolve) { setTimeout(resolve, 600); })]);
-  setQueue(queueTracks, 'Моя волна по треку', true, true);
+  setQueue(queueTracks, 'Вайб-океан по треку', true, true);
   appendWaveTracks(24);
-  accountStatus.textContent = 'Моя волна по треку играет';
+  accountStatus.textContent = 'Вайб-океан по треку играет';
 }
 
 async function nextTrack(autoplay, reason) {
@@ -3498,15 +3526,15 @@ audio.addEventListener('playing', function () {
   }
   function sync() {
     const track = waveActive && queue.length ? queue[current] : null;
-    title.textContent = track ? track.title : 'Моя волна';
-    if (cover) paintCover(cover, track || { title: 'Моя волна' });
-    artist.textContent = track ? track.artist : 'Персональный поток треков';
-    status.textContent = trackLoading ? 'Загружаю волну…' : track && playing ? 'Волна играет' : track ? 'Волна на паузе' : 'Нажмите play, чтобы запустить волну';
+    title.textContent = track ? track.title : 'Вайб-океан';
+    if (cover) paintCover(cover, track || { title: 'Вайб-океан' });
+    artist.textContent = track ? track.artist : 'Яндекс Музыка и SoundCloud под ваше настроение';
+    status.textContent = trackLoading ? 'Собираю Вайб-океан…' : track && playing ? 'Вайб-океан играет' : track ? 'Вайб-океан на паузе' : 'Вайбик предлагает включить океан';
     const state = trackLoading ? 'loading' : playing && track ? 'pause' : 'play';
     if (playButton.dataset.state !== state) {
       playButton.dataset.state = state;
       playIcon.innerHTML = state === 'pause' ? pauseSvg : playSvg;
-      playButton.setAttribute('aria-label', state === 'pause' ? 'Поставить Мою волну на паузу' : 'Запустить Мою волну');
+      playButton.setAttribute('aria-label', state === 'pause' ? 'Поставить Вайб-океан на паузу' : 'Запустить Вайб-океан');
     }
     playButton.classList.toggle('is-loading', Boolean(trackLoading));
   }
@@ -4945,3 +4973,686 @@ audio.addEventListener('playing', function () {
   requestAnimationFrame(update);
 })();
 
+/* vibe-ocean 1.2.0 */
+let oceanLastRecord = { id: '', at: 0 };
+const OCEAN_PRESETS = {
+  calm: { label: 'Тихий прилив', scShare: 30, novelty: 55, energy: 25, fame: 55, remix: 25, mood: 'calm', diversity: 'favorite', queries: ['lofi', 'ambient chill', 'indie acoustic'], reaction: 'Вайбик убавил волны и оставил тёплый свет' },
+  flow: { label: 'Ровный поток', scShare: 50, novelty: 65, energy: 55, fame: 60, remix: 40, mood: 'all', diversity: 'favorite', queries: ['indie electronic', 'hip hop', 'electronic'], reaction: 'Вайбик держит ровный курс по вашему вкусу' },
+  storm: { label: 'Шторм', scShare: 65, novelty: 70, energy: 92, fame: 50, remix: 70, mood: 'active', diversity: 'discover', queries: ['phonk', 'drum and bass', 'hard electronic'], reaction: 'Вайбик поднял шторм и держит темп' },
+  night: { label: 'Ночной океан', scShare: 40, novelty: 62, energy: 38, fame: 45, remix: 35, mood: 'sad', diversity: 'favorite', queries: ['night drive', 'synthwave', 'lofi night'], reaction: 'Вайбик включил ночную воду и далёкие огни' },
+  discover: { label: 'Открытая вода', scShare: 60, novelty: 88, energy: 65, fame: 30, remix: 55, mood: 'all', diversity: 'discover', queries: ['underground electronic', 'hyperpop', 'indie underground'], reaction: 'Вайбик ушёл в открытую воду за новыми треками' }
+};
+let oceanPreset = localStorage.getItem('oceanPreset') || 'flow';
+if (!OCEAN_PRESETS[oceanPreset]) oceanPreset = 'flow';
+let oceanSettings = null;
+try { oceanSettings = JSON.parse(localStorage.getItem('oceanSettings') || 'null'); } catch (error) {}
+if (!oceanSettings) oceanSettings = Object.assign({ likeInfluence: 75, language: 'auto', explicit: 'auto' }, OCEAN_PRESETS[oceanPreset]);
+let oceanProfile = { tracks: {}, artists: {}, genres: {}, sources: {}, disliked: [], skipStreak: [] };
+try { Object.assign(oceanProfile, JSON.parse(localStorage.getItem('oceanProfile') || '{}')); } catch (error) {}
+if (!Array.isArray(oceanProfile.disliked)) oceanProfile.disliked = [];
+if (!Array.isArray(oceanProfile.skipStreak)) oceanProfile.skipStreak = [];
+function oceanSave() { try { localStorage.setItem('oceanSettings', JSON.stringify(oceanSettings)); localStorage.setItem('oceanPreset', oceanPreset); localStorage.setItem('oceanProfile', JSON.stringify(oceanProfile)); } catch (error) {} }
+function oceanNorm(value) { return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9 ]/gi, ' ').replace(/ +/g, ' ').trim(); }
+function oceanArtist(track) { return oceanNorm(String(track && track.artist || '').split(',')[0]); }
+function oceanKey(track) { const raw = oceanNorm(track.title); const remix = /remix|ремикс|slowed|sped up|bootleg/.test(raw) ? ' remix' : ''; const title = raw.replace(/ feat .*$/, '').replace(/ ft .*$/, '').replace(/ official.*$/, '').replace(/ audio$/, '').replace(/ lyrics$/, '').replace(/ remix.*$/, ''); return oceanArtist(track) + '|' + title + remix; }
+function oceanGenre(track) { if (!track || track.source !== 'soundcloud') return ''; return oceanNorm(track.genre || track.tagList || track.tag || '').split(' ').slice(0, 2).join(' '); }
+function oceanBump(map, key, amount) { if (!key) return; map[key] = Math.max(-12, Math.min(12, (Number(map[key]) || 0) + amount)); }
+function oceanLikedArtists() { const out = {}; likedTracks.forEach(function (t) { const a = oceanArtist(t); if (a) out[a] = (out[a] || 0) + 1; }); return out; }
+function oceanInferredLanguage() { let ru = 0; let en = 0; likedTracks.slice(0, 200).forEach(function (t) { const s = String(t.title || '') + ' ' + String(t.artist || ''); if (/[а-яё]/i.test(s)) ru++; else if (/[a-z]/i.test(s)) en++; }); if (ru + en < 5) return 'any'; if (ru / (ru + en) > 0.68) return 'ru'; if (en / (ru + en) > 0.78) return 'en'; return 'any'; }
+let oceanRestartTimer = 0;
+let oceanLoadSeq = 0;
+function oceanWantedLanguage() { return oceanSettings.language === 'auto' ? oceanInferredLanguage() : (oceanSettings.language || 'any'); }
+function oceanLanguageStrict() { return Boolean(oceanSettings.language && oceanSettings.language !== 'auto' && oceanSettings.language !== 'any'); }
+function oceanTrackLanguage(track) { return track && track.actualLanguage ? track.actualLanguage : detectWaveTrackLanguage(null, track); }
+function oceanLanguageOk(track) { const wanted = oceanWantedLanguage(); if (!wanted || wanted === 'any') return true; const detected = oceanTrackLanguage(track); if (oceanLanguageStrict()) return detected === wanted; return detected === wanted || detected === 'unknown'; }
+function oceanSettingsSignature() { return JSON.stringify({ preset: oceanPreset, settings: oceanSettings, mood: appSettings.waveMood, diversity: appSettings.waveDiversity, language: appSettings.waveLanguage }); }
+function oceanSyncToAppSettings() { if (!oceanSettings.mood) oceanSettings.mood = OCEAN_PRESETS[oceanPreset].mood; if (!oceanSettings.diversity) oceanSettings.diversity = OCEAN_PRESETS[oceanPreset].diversity; appSettings.waveMood = oceanSettings.mood; appSettings.waveDiversity = oceanSettings.diversity; appSettings.waveLanguage = oceanSettings.language === 'auto' ? 'any' : (oceanSettings.language || 'any'); appSettings.waveSkipKnown = false; try { localStorage.removeItem('waveSettingsApplied'); localStorage.removeItem('waveReserveTracks'); localStorage.removeItem('waveReserveSettings'); applyAppSettings(); } catch (error) {} oceanSave(); oceanSyncControls(); }
+function restartOceanWithSettings(delay) { oceanSyncToAppSettings(); if (!oceanActive && !waveActive) { accountStatus.textContent = 'настройки Вайб-Океана применены'; return; } if (oceanRestartTimer) clearTimeout(oceanRestartTimer); accountStatus.textContent = 'перезапускаю Вайб-Океан с новыми настройками'; oceanRestartTimer = setTimeout(function () { oceanRestartTimer = 0; const result = loadWave(); if (result && result.catch) result.catch(function () {}); }, Math.max(0, Number(delay) || 0)); }
+let oceanTasteCache = { sig: '', profile: null };
+const oceanArtistCache = {};
+function oceanArtistNames(track) { return String(track && track.artist || '').split(',').map(function (name) { return name.trim(); }).filter(Boolean); }
+function oceanStyleFeatures(track) {
+  const title = String(track && track.title || '');
+  const names = oceanArtistNames(track);
+  const primary = names[0] || '';
+  return {
+    lowercaseTitle: title && title === title.toLowerCase() ? 1 : 0,
+    latinArtist: /[a-z]/i.test(primary) && !/[а-яё]/i.test(primary) ? 1 : 0,
+    stylizedArtist: /[0-9]/.test(primary) || /[^a-zа-яё0-9 ]/i.test(primary) || (primary && primary === primary.toLowerCase() && /[a-z]/i.test(primary)) ? 1 : 0,
+    cyrillicTitle: /[а-яё]/i.test(title) ? 1 : 0,
+    shortTitle: title.split(' ').filter(Boolean).length <= 3 ? 1 : 0,
+    speedRemix: /remix|ремикс|speed up|sped up|slowed/i.test(title) ? 1 : 0,
+    duration: Number(track && track.duration) || 0
+  };
+}
+function oceanTasteProfile() {
+  let hash = likedTracks.length;
+  likedTracks.forEach(function (t) { const id = String(t.id || ''); for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) % 1000000007; });
+  const sig = likedTracks.length + '|' + hash;
+  if (oceanTasteCache.sig === sig && oceanTasteCache.profile) return oceanTasteCache.profile;
+  const artists = {};
+  const totals = { lowercaseTitle: 0, latinArtist: 0, stylizedArtist: 0, cyrillicTitle: 0, shortTitle: 0, speedRemix: 0 };
+  const durations = [];
+  likedTracks.forEach(function (track, index) {
+    const features = oceanStyleFeatures(track);
+    Object.keys(totals).forEach(function (key) { totals[key] += features[key]; });
+    if (features.duration > 20) durations.push(features.duration);
+    const objects = Array.isArray(track.artists) && track.artists.length ? track.artists : oceanArtistNames(track).map(function (name) { return { name: name }; });
+    objects.forEach(function (artist, pos) {
+      const name = String(artist && artist.name || '').trim();
+      const key = oceanNorm(name);
+      if (!name || !key) return;
+      if (!artists[key]) artists[key] = { name: name, key: key, id: artist.id || null, count: 0, weight: 0, langOk: 0, titles: [] };
+      if (!artists[key].id && artist.id) artists[key].id = artist.id;
+      artists[key].count++;
+      artists[key].weight += 1.6 / (1 + index / 45) + (pos === 0 ? 0.5 : 0.25);
+      if (oceanLanguageOk(track)) artists[key].langOk++;
+      if (track.title && artists[key].titles.length < 2) artists[key].titles.push(String(track.title));
+    });
+  });
+  durations.sort(function (a, b) { return a - b; });
+  const count = Math.max(1, likedTracks.length);
+  const profile = { artists: artists, features: {}, durationMedian: durations.length ? durations[Math.floor(durations.length / 2)] : 0, likedCount: likedTracks.length };
+  Object.keys(totals).forEach(function (key) { profile.features[key] = totals[key] / count; });
+  oceanTasteCache = { sig: sig, profile: profile };
+  return profile;
+}
+function oceanTasteScore(track) {
+  const profile = oceanTasteProfile();
+  const features = oceanStyleFeatures(track);
+  const weights = { lowercaseTitle: 1.1, stylizedArtist: 0.9, latinArtist: 0.7, cyrillicTitle: 0.7, shortTitle: 0.5, speedRemix: 0.5 };
+  let style = 0;
+  Object.keys(weights).forEach(function (key) { style += weights[key] * (1 - Math.abs(features[key] - (profile.features[key] || 0))); });
+  if (features.duration > 20 && profile.durationMedian > 20) style += 0.6 * Math.exp(-Math.abs(Math.log(features.duration / profile.durationMedian)));
+  let exactWeight = 0;
+  const exactNames = [];
+  oceanArtistNames(track).forEach(function (name) {
+    const entry = profile.artists[oceanNorm(name)];
+    if (entry) { exactWeight += entry.weight; exactNames.push(entry.name); }
+  });
+  let penalty = 0;
+  oceanArtistNames(track).forEach(function (name) {
+    const learned = Number(oceanProfile.artists[oceanNorm(name)]) || 0;
+    if (learned < 0 && !profile.artists[oceanNorm(name)]) penalty += Math.min(3, Math.abs(learned) * 0.7);
+  });
+  const score = style + Math.min(11, exactWeight * 2.4) + (exactNames.length > 1 ? 1.2 : 0) - penalty;
+  return { score: score, style: style, exactWeight: exactWeight, exactNames: exactNames };
+}
+function oceanTasteThreshold() {
+  const novelty = Number(oceanSettings.novelty) || 50;
+  const influence = Number(oceanSettings.likeInfluence) || 75;
+  return Math.max(1.8, Math.min(5, 4.6 - novelty / 40 + (influence - 75) / 150));
+}
+function oceanWeightedSample(list, count, weightFn) {
+  return list.map(function (item) { return { item: item, score: Math.max(0.05, weightFn(item)) * (0.45 + Math.random()) }; }).sort(function (a, b) { return b.score - a.score; }).slice(0, count).map(function (entry) { return entry.item; });
+}
+function oceanFindSimilar(data) {
+  const found = [];
+  const seen = new Set();
+  function walk(value, depth) {
+    if (!value || typeof value !== 'object' || depth > 5) return;
+    if (Array.isArray(value)) { value.forEach(function (item) { walk(item, depth + 1); }); return; }
+    Object.keys(value).forEach(function (key) {
+      const child = value[key];
+      if ((key === 'similarArtists' || key === 'similar_artists') && Array.isArray(child)) {
+        child.forEach(function (artist) {
+          const item = artist && artist.artist ? artist.artist : artist;
+          if (item && item.id && item.name && !seen.has(String(item.id))) { seen.add(String(item.id)); found.push({ id: item.id, name: item.name }); }
+        });
+      } else walk(child, depth + 1);
+    });
+  }
+  walk(data, 0);
+  return found;
+}
+async function oceanFetchArtistTracks(artistId) {
+  const key = 'tracks:' + artistId;
+  if (oceanArtistCache[key]) return oceanArtistCache[key];
+  let tracks = [];
+  try {
+    const data = await api('/artists/' + artistId + '/tracks?page=0&page-size=50');
+    tracks = typeof collectArtistTracks === 'function' ? collectArtistTracks(data) : [];
+  } catch (error) {}
+  oceanArtistCache[key] = tracks || [];
+  return oceanArtistCache[key];
+}
+async function oceanArtistPool() {
+  const profile = oceanTasteProfile();
+  if (profile.likedCount < 3) return { exact: [], similar: [] };
+  let candidates = Object.keys(profile.artists).map(function (key) { return profile.artists[key]; });
+  if (oceanLanguageStrict()) candidates = candidates.filter(function (artist) { return artist.langOk > 0; });
+  candidates.sort(function (a, b) { return b.weight - a.weight; });
+  const seeds = oceanWeightedSample(candidates.slice(0, 45), 10, function (artist) { return artist.weight; });
+  await Promise.allSettled(seeds.map(async function (seed) {
+    if (!seed.id && typeof resolveArtist === 'function') {
+      const resolved = await resolveArtist({ name: seed.name });
+      if (resolved && resolved.id) seed.id = resolved.id;
+    }
+  }));
+  const exact = [];
+  const similarMap = {};
+  await Promise.allSettled(seeds.filter(function (seed) { return seed.id; }).map(async function (seed) {
+    const cacheKey = 'seed:' + seed.id;
+    let entry = oceanArtistCache[cacheKey];
+    if (!entry) {
+      const results = await Promise.allSettled([oceanFetchArtistTracks(seed.id), api('/artists/' + seed.id + '/brief-info')]);
+      let tracks = results[0].status === 'fulfilled' ? results[0].value : [];
+      const brief = results[1].status === 'fulfilled' ? results[1].value : null;
+      if (!tracks.length && brief && typeof collectArtistTracks === 'function') tracks = collectArtistTracks(brief);
+      entry = { tracks: tracks || [], similar: oceanFindSimilar(brief) };
+      oceanArtistCache[cacheKey] = entry;
+    }
+    entry.tracks.forEach(function (track) { track.oceanSeedKind = 'artist'; track.oceanSeedArtist = seed.name; exact.push(track); });
+    entry.similar.forEach(function (artist, index) {
+      const key = oceanNorm(artist.name);
+      if (!key || profile.artists[key]) return;
+      if (!similarMap[key]) similarMap[key] = { id: artist.id, name: artist.name, seedName: seed.name, weight: 0 };
+      similarMap[key].weight += seed.weight / (1 + index / 3);
+    });
+  }));
+  const similarSeeds = oceanWeightedSample(Object.keys(similarMap).map(function (key) { return similarMap[key]; }), 8, function (artist) { return artist.weight; });
+  const similar = [];
+  await Promise.allSettled(similarSeeds.map(async function (seed) {
+    const tracks = await oceanFetchArtistTracks(seed.id);
+    tracks.slice(0, 30).forEach(function (track) { track.oceanSeedKind = 'similar'; track.oceanSeedArtist = seed.seedName; track.oceanSimilarArtist = seed.name; similar.push(track); });
+  }));
+  return { exact: exact, similar: similar };
+}
+function oceanBad(track) {
+  if (!track || !track.id || !track.title) return true;
+  const d = Number(track.duration) || 0;
+  if (d && (d < 55 || d > 540)) return true;
+  const s = oceanNorm(track.title + ' ' + (track.genre || ''));
+  if (/podcast|dj set|full set|live set|mixtape|album full|hour mix|compilation|type beat/.test(s)) return true;
+  if (oceanProfile.disliked.indexOf(String(track.id)) !== -1 || oceanProfile.disliked.indexOf(oceanKey(track)) !== -1) return true;
+  if (oceanSettings.explicit === 'block' && (track.explicit || /explicit|fuck|bitch/.test(s))) return true;
+  if (!oceanLanguageOk(track)) return true;
+  if (track.source === 'soundcloud' && !track.oceanTasteMatch && !track.liked && !likedIds.has(String(track.id))) return true;
+  const aggregators = ['русский рэп', 'russian rap', 'русская музыка', 'топ хитов', 'top hits', 'лучшие песни', 'новинки музыки'];
+  if (!track.liked && aggregators.indexOf(oceanArtist(track)) !== -1) return true;
+  if (likedTracks.length >= 8 && !track.liked && track.oceanSeedKind !== 'artist' && track.oceanSeedKind !== 'similar' && track.oceanSeedKind !== 'liked' && oceanTasteScore(track).score < oceanTasteThreshold()) return true;
+  return false;
+}
+function oceanScore(track) {
+  const taste = oceanTasteScore(track);
+  track.oceanTaste = taste.score;
+  track.oceanStyle = taste.style;
+  const s = oceanNorm(track.title + ' ' + (track.genre || '') + ' ' + (track.tagList || ''));
+  let score = taste.score * 1.7 + Math.random() * 0.8;
+  if (track.liked) score += 5;
+  if (track.oceanSeedKind === 'artist') score += 6;
+  else if (track.oceanSeedKind === 'similar') score += 4.5;
+  else if (track.oceanSeedKind === 'liked') score += 6;
+  const known = likedIds.has(String(track.id)) || likedIds.has(track.fullId) || playedTrackIds.indexOf(String(track.id).split(':')[0]) !== -1;
+  score += known ? (100 - oceanSettings.novelty) / 35 : oceanSettings.novelty / 45;
+  const learned = Math.max(-3, Math.min(3, Number(oceanProfile.artists[oceanArtist(track)]) || 0));
+  score += learned * 0.45;
+  const history = oceanProfile.tracks[String(track.id)];
+  if (history) score += (history.finishes || 0) * 1.2 + (history.ratio || 0) * 1.5 - (history.skips || 0) * 1.1;
+  const remix = /remix|ремикс|slowed|sped|edit|bootleg/.test(s);
+  score += remix ? (oceanSettings.remix - 45) / 28 : (55 - oceanSettings.remix) / 70;
+  if (/phonk|hard|drum|bass|rave|techno|metal|rage|drift|aggressive/.test(s)) score += (oceanSettings.energy - 50) / 28;
+  if (/lofi|ambient|chill|acoustic|piano|sleep|calm|indie|dream/.test(s)) score += (50 - oceanSettings.energy) / 28;
+  if (track.source === 'soundcloud') {
+    const fame = Math.min(7, Math.log10((Number(track.playbackCount) || 0) + 10));
+    score += (fame - 3.5) * (oceanSettings.fame - 35) / 70;
+    if (track.progressive) score += 0.5;
+  }
+  track.oceanReason = track.liked ? 'Любимый трек вернулся в поток' : track.oceanSeedKind === 'artist' ? 'Артист из ваших лайков' : track.oceanSeedKind === 'similar' ? 'Похож на ' + (track.oceanSeedArtist || 'ваши лайки') + ' из ваших лайков' : track.oceanSeedKind === 'liked' ? 'SoundCloud по артисту из ваших лайков' : taste.exactNames.length ? 'Артист из ваших лайков' : 'Совпадает со стилем ваших лайков';
+  return score;
+}
+function oceanClean(list, seen) {
+  const byKey = {};
+  (list || []).forEach(function (t) { if (oceanBad(t)) return; const k = oceanKey(t); if (seen.has(k) || seen.has(String(t.id))) return; const old = byKey[k]; if (!old || (old.source === 'soundcloud' && t.source !== 'soundcloud')) byKey[k] = t; });
+  const out = Object.keys(byKey).map(function (k) { return byKey[k]; });
+  out.forEach(function (t) { t.oceanScore = oceanScore(t); });
+  out.sort(function (a, b) { return b.oceanScore - a.oceanScore; });
+  const counts = {}; const limited = [];
+  out.forEach(function (t) { const a = oceanArtist(t); counts[a] = (counts[a] || 0) + 1; if (counts[a] <= 2) limited.push(t); });
+  return limited;
+}
+async function oceanSoundCloud(waveTracks) {
+  if (!window.desktopAPI || !window.desktopAPI.soundcloudCatalog) return [];
+  function collect(tracks, kind, base) {
+    const map = {};
+    (tracks || []).forEach(function (t, index) {
+      if (!t || !oceanLanguageOk(t)) return;
+      String(t.artist || '').split(',').forEach(function (raw, pos) {
+        const name = raw.trim();
+        const key = oceanNorm(name);
+        if (!name || key.length < 3) return;
+        if (!map[key]) map[key] = { name: name, key: key, kind: kind, titles: [], weight: 0 };
+        map[key].weight += base + (pos === 0 ? 2 : 0.7) + Math.max(0, 3 - index / 12) + Math.random() * 2.5;
+        if (t.title && map[key].titles.length < 2) map[key].titles.push(String(t.title));
+      });
+    });
+    return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.weight - a.weight; });
+  }
+  const novelty = Number(oceanSettings.novelty) || 50;
+  const waveCount = likedTracks.length >= 8 ? 0 : Math.max(2, Math.min(6, Math.round(2 + novelty / 25)));
+  const seeds = collect(likedTracks, 'liked', 4).slice(0, 12 - waveCount);
+  const used = new Set(seeds.map(function (s) { return s.key; }));
+  collect(waveTracks, 'wave', 1).forEach(function (s) {
+    if (seeds.length < 12 && !used.has(s.key)) { seeds.push(s); used.add(s.key); }
+  });
+  if (!seeds.length) return [];
+  function queriesFor(seed) {
+    const plainWord = /^[a-zа-я]+$/.test(seed.key);
+    if (plainWord && seed.key.length <= 10 && seed.titles.length) return [seed.name, seed.name + ' ' + seed.titles[0]];
+    return [seed.name];
+  }
+  const aggregators = ['русский рэп', 'russian rap', 'русская музыка', 'топ хитов', 'top hits', 'music box', 'лучшие песни', 'новинки музыки', 'хиты 20', 'rap music', 'hip hop music'];
+  function creditParts(t) {
+    const title = String(t.title || '');
+    const parts = [t.artist];
+    const dashParts = title.split(/\s[-–—]\s/);
+    if (dashParts.length > 1) parts.push(dashParts[0]);
+    const featMatch = title.match(/(?:feat\.?|ft\.?|with)\s+([^)\]\-–—]+)/i);
+    if (featMatch) parts.push(featMatch[1]);
+    return parts.map(function (part) { return oceanNorm(part); }).filter(Boolean);
+  }
+  function matches(t, seed) {
+    const compactSeed = seed.key.replace(/ /g, '');
+    return creditParts(t).some(function (part) {
+      if ((' ' + part + ' ').indexOf(' ' + seed.key + ' ') !== -1) return true;
+      return part.split(' ').some(function (token) { return token === compactSeed; });
+    });
+  }
+  const jobs = [];
+  seeds.forEach(function (seed) { queriesFor(seed).forEach(function (query) { jobs.push({ seed: seed, query: query }); }); });
+  const settled = await Promise.allSettled(jobs.map(function (job) { return window.desktopAPI.soundcloudCatalog(job.query); }));
+  const byId = {};
+  settled.forEach(function (r, i) {
+    if (r.status !== 'fulfilled' || !Array.isArray(r.value)) return;
+    const seed = jobs[i].seed;
+    r.value.forEach(function (t) {
+      if (!t || byId[String(t.id)]) return;
+      const uploader = oceanNorm(t.artist);
+      if (aggregators.some(function (x) { return uploader.indexOf(x) !== -1; })) return;
+      if (!matches(t, seed)) return;
+      if (!oceanLanguageOk(t)) return;
+      t.oceanTasteMatch = true;
+      t.oceanSeedKind = seed.kind;
+      t.oceanSeedArtist = seed.name;
+      byId[String(t.id)] = t;
+    });
+  });
+  return Object.keys(byId).map(function (k) { return byId[k]; });
+}
+async function oceanBatch(target, append) {
+  target = target || 18;
+  const batchSignature = oceanSettingsSignature();
+  const seen = new Set();
+  queue.forEach(function (t) { seen.add(oceanKey(t)); seen.add(String(t.id)); });
+  const scShare = Math.max(0, Math.min(100, Number(oceanSettings.scShare) || 50));
+  const novelty = Math.max(0, Math.min(100, Number(oceanSettings.novelty) || 50));
+  const jobs = await Promise.allSettled([
+    fetchWaveBatch(Math.max(8, Math.round(target * 0.75)), append, { maxRounds: 10, budgetMs: 9000 }),
+    oceanArtistPool(),
+    scShare > 0 ? oceanSoundCloud([]) : Promise.resolve([])
+  ]);
+  if (batchSignature !== oceanSettingsSignature()) return [];
+  let waveRaw = jobs[0].status === 'fulfilled' ? jobs[0].value : [];
+  const artistPool = jobs[1].status === 'fulfilled' ? jobs[1].value : { exact: [], similar: [] };
+  const scRaw = jobs[2].status === 'fulfilled' ? jobs[2].value : [];
+  if (!waveRaw.length) {
+    try { waveRaw = await fetchWaveBatch(10, append, { maxRounds: 12, budgetMs: 9000, allowUnknownLanguage: false, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true }); } catch (error) {}
+  }
+  if (batchSignature !== oceanSettingsSignature()) return [];
+  function cleanPool(list) {
+    const cleaned = oceanClean(list || [], seen);
+    cleaned.forEach(function (t) { seen.add(oceanKey(t)); seen.add(String(t.id)); });
+    return cleaned;
+  }
+  const exactPool = cleanPool(artistPool.exact);
+  const similarPool = cleanPool(artistPool.similar).filter(function (t) { return (t.oceanStyle || 0) >= 0.7; });
+  const scPool = cleanPool(scRaw);
+  const familiarRaw = oceanWeightedSample(likedTracks.slice(), Math.min(likedTracks.length, 40), function (t) { return 1 + Math.max(0, 2 - likedTracks.indexOf(t) / 30); });
+  const familiarPool = cleanPool(familiarRaw);
+  const wavePool = cleanPool(waveRaw);
+  const pools = { exact: exactPool, similar: similarPool, sc: scPool, familiar: familiarPool, wave: wavePool };
+  const quotas = {
+    exact: Math.max(2, Math.round(target * (0.48 - novelty / 700))),
+    similar: Math.max(2, Math.round(target * (0.28 + novelty / 700))),
+    sc: Math.round(target * scShare / 100 * 0.55),
+    familiar: Math.max(1, Math.round(target * (100 - novelty) / 300)),
+    wave: Math.round(target * novelty / 450)
+  };
+  const order = ['exact', 'similar', 'sc', 'familiar', 'wave'];
+  const pattern = [];
+  const patternCounts = { exact: 0, similar: 0, sc: 0, familiar: 0, wave: 0 };
+  for (let i = 0; i < target; i++) {
+    let best = 'exact';
+    let bestDeficit = -Infinity;
+    order.forEach(function (name) {
+      const deficit = quotas[name] * (i + 1) / target - patternCounts[name];
+      if (deficit > bestDeficit) { bestDeficit = deficit; best = name; }
+    });
+    pattern.push(best);
+    patternCounts[best]++;
+  }
+  if (exactPool.length) pattern[0] = 'exact';
+  else if (familiarPool.length) pattern[0] = 'familiar';
+  else if (similarPool.length) pattern[0] = 'similar';
+  const out = [];
+  const artistCounts = {};
+  function pickFrom(name, relaxed) {
+    const pool = pools[name];
+    if (!pool || !pool.length) return null;
+    const previous = out.length ? oceanArtist(out[out.length - 1]) : '';
+    let index = pool.findIndex(function (t) { const a = oceanArtist(t); return (relaxed || a !== previous) && (artistCounts[a] || 0) < 2; });
+    if (index === -1 && relaxed) index = 0;
+    if (index === -1) return null;
+    const track = pool.splice(index, 1)[0];
+    const artist = oceanArtist(track);
+    artistCounts[artist] = (artistCounts[artist] || 0) + 1;
+    out.push(track);
+    return track;
+  }
+  pattern.forEach(function (name) {
+    if (out.length >= target) return;
+    if (!pickFrom(name, false)) {
+      for (let i = 0; i < order.length && out.length < target; i++) { if (pickFrom(order[i], false)) break; }
+    }
+  });
+  while (out.length < target) {
+    let picked = null;
+    for (let i = 0; i < order.length && !picked; i++) picked = pickFrom(order[i], false);
+    if (!picked) {
+      for (let i = 0; i < order.length && !picked; i++) picked = pickFrom(order[i], true);
+    }
+    if (!picked) break;
+  }
+  if (batchSignature !== oceanSettingsSignature()) return [];
+  return out.filter(Boolean).slice(0, target);
+}
+function oceanRecord(track, seconds, forced) {
+  if (!track || !oceanActive) return;
+  const id = String(track.id);
+  const now = Date.now();
+  if (oceanLastRecord.id === id && now - oceanLastRecord.at < 3000) return;
+  if (!forced && Number(seconds) < 1) return;
+  const duration = Number(track.duration) || Number(audio.duration) || 0;
+  const ratio = forced === 'finished' ? 1 : duration ? Math.max(0, Math.min(1, (Number(seconds) || 0) / duration)) : (Number(seconds) > 30 ? 0.5 : 0);
+  oceanLastRecord = { id: id, at: now };
+  const h = oceanProfile.tracks[id] || { plays: 0, finishes: 0, skips: 0, ratio: 0 };
+  h.plays++; h.ratio = Math.max(h.ratio || 0, ratio); h.at = now;
+  const artist = oceanArtist(track);
+  if (ratio >= 0.82) { h.finishes++; oceanBump(oceanProfile.artists, artist, 1.2); oceanBump(oceanProfile.genres, oceanGenre(track), 0.8); oceanBump(oceanProfile.sources, track.source || 'yandex', 0.35); oceanProfile.skipStreak = []; }
+  else if (ratio >= 0.45) { oceanBump(oceanProfile.artists, artist, 0.35); oceanProfile.skipStreak = []; }
+  else if (ratio < 0.3) {
+    h.skips++;
+    oceanProfile.skipStreak = (oceanProfile.skipStreak || []).concat([{ artist: artist, genre: oceanGenre(track), source: track.source || 'yandex' }]).slice(-6);
+    oceanBump(oceanProfile.artists, artist, -0.18);
+    if (oceanProfile.skipStreak.length >= 3) { oceanProfile.skipStreak.forEach(function (x) { oceanBump(oceanProfile.artists, x.artist, -1.1); oceanBump(oceanProfile.genres, x.genre, -0.8); oceanBump(oceanProfile.sources, x.source, -0.3); }); oceanProfile.skipStreak = []; if (waveActive && queue.length > current + 2) { queue = queue.slice(0, current + 2); setTimeout(function () { appendWaveTracks(20); }, 300); } }
+  }
+  oceanProfile.tracks[id] = h; oceanSave();
+}
+const oceanOriginalTrackChange = handleWaveTrackChange;
+handleWaveTrackChange = function (previousTrack, nextTrack) { try { if (previousTrack && previousTrack !== nextTrack) oceanRecord(previousTrack, audio.currentTime || 0); } catch (error) {} return oceanOriginalTrackChange(previousTrack, nextTrack); };
+const oceanOriginalToggleLike = toggleLike;
+toggleLike = async function (track, element) {
+  if (track && track.source === 'soundcloud') {
+    track.liked = !track.liked;
+    if (track.liked) { likedIds.add(String(track.id)); if (!likedTracks.some(function (t) { return String(t.id) === String(track.id); })) likedTracks.unshift(track); }
+    else { likedIds.delete(String(track.id)); likedTracks = likedTracks.filter(function (t) { return String(t.id) !== String(track.id); }); }
+    if (element) { element.classList.toggle('liked', track.liked); element.innerHTML = ICONS.heart; element.setAttribute('aria-pressed', String(track.liked)); }
+    syncNowLike(); renderList(favoritesList, likedTracks, 'В разделе «Мне нравится» пока нет треков.');
+  } else await oceanOriginalToggleLike(track, element);
+  if (track) { oceanBump(oceanProfile.artists, oceanArtist(track), track.liked ? 2.5 : -1.5); oceanBump(oceanProfile.genres, oceanGenre(track), track.liked ? 1.2 : -0.7); oceanSave(); }
+};
+function oceanApplyPreset(name) {
+  oceanPreset = OCEAN_PRESETS[name] ? name : 'flow';
+  const taste = { language: oceanSettings.language || 'auto', explicit: oceanSettings.explicit || 'auto', likeInfluence: oceanSettings.likeInfluence || 75 };
+  oceanSettings = Object.assign({}, OCEAN_PRESETS[oceanPreset], taste);
+  oceanSyncToAppSettings();
+}
+async function loadWave(presetName) {
+  if (!isReal()) return openModal();
+  const loadSeqOcean = ++oceanLoadSeq;
+  if (typeof presetName === 'string' && OCEAN_PRESETS[presetName]) oceanApplyPreset(presetName);
+  else oceanSyncToAppSettings();
+  oceanActive = true; waveStation = 'user:onyourwave'; waveSeedId = null;
+  showView('home');
+  accountStatus.textContent = 'Вайбик собирает ' + OCEAN_PRESETS[oceanPreset].label;
+  try { localStorage.setItem('oceanSeen', '1'); } catch (error) {}
+  await Promise.race([applyWaveSettings(), new Promise(function (resolve) { setTimeout(resolve, 700); })]);
+  if (loadSeqOcean !== oceanLoadSeq) return;
+  let tracks = await oceanBatch(18, false);
+  if (loadSeqOcean !== oceanLoadSeq) return;
+  if (!tracks.length) tracks = await oceanBatch(24, false);
+  if (loadSeqOcean !== oceanLoadSeq) return;
+  if (!tracks.length) { oceanActive = false; accountStatus.textContent = 'океан пока не нашёл треки под выбранные настройки, попробуйте ещё раз'; return; }
+  ['shuffleBtn', 'repeatBtn'].forEach(function (id) { const b = document.getElementById(id); if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); } });
+  setQueue(tracks, 'Вайб-океан · ' + OCEAN_PRESETS[oceanPreset].label, true, true);
+  oceanActive = true;
+  accountStatus.textContent = 'Вайб-океан играет · ' + OCEAN_PRESETS[oceanPreset].label;
+  oceanSyncControls(); oceanSyncPanel();
+}
+async function appendWaveTracks(target) {
+  if (!waveActive || waveFetching) return 0;
+  waveFetching = true;
+  const appendSignature = oceanSettingsSignature();
+  const appendSeq = oceanLoadSeq;
+  try {
+    const more = oceanActive ? await oceanBatch(target || 20, true) : await fetchWaveBatch(target || 16, true, { maxRounds: 10, budgetMs: 10000 });
+    if (appendSignature !== oceanSettingsSignature() || appendSeq !== oceanLoadSeq) return 0;
+    if (more.length) { queue = queue.concat(more); renderMain(); }
+    return more.length;
+  } finally { waveFetching = false; }
+}
+function oceanSyncControls() {
+  document.querySelectorAll('[data-ocean-preset]').forEach(function (b) { b.classList.toggle('active', b.dataset.oceanPreset === oceanPreset); });
+  document.querySelectorAll('[data-ocean-range]').forEach(function (input) { input.value = oceanSettings[input.dataset.oceanRange]; const out = document.querySelector('[data-ocean-value=' + input.dataset.oceanRange + ']'); if (out) out.textContent = input.value + '%'; });
+  document.querySelectorAll('[data-ocean-select]').forEach(function (s) { s.value = oceanSettings[s.dataset.oceanSelect] || 'auto'; });
+  const prev = document.getElementById('oceanPrevious'); if (prev) prev.textContent = 'Прошлый выбор · ' + OCEAN_PRESETS[oceanPreset].label;
+  const first = document.getElementById('oceanFirstRun'); if (first) first.hidden = localStorage.getItem('oceanSeen') === '1';
+}
+function oceanSyncPanel() {
+  const track = waveActive && oceanActive ? queue[current] : null;
+  const source = document.getElementById('oceanSource'); const reason = document.getElementById('oceanReason'); const reaction = document.getElementById('oceanReaction'); const like = document.getElementById('oceanLike');
+  if (source) source.textContent = track ? (track.source === 'soundcloud' ? 'SoundCloud' : 'Яндекс Музыка') : 'Яндекс + SoundCloud';
+  if (reason) reason.textContent = track && track.oceanReason ? track.oceanReason : 'Океан учится на лайках, истории и дослушиваниях';
+  if (reaction) reaction.textContent = track ? OCEAN_PRESETS[oceanPreset].reaction : 'Выберите настроение или продолжите прошлый выбор';
+  if (like) { like.textContent = track && track.liked ? '♥' : '♡'; like.classList.toggle('active', Boolean(track && track.liked)); }
+}
+(function oceanInit() {
+  const settings = document.getElementById('waveSettings');
+  if (settings) { const h = settings.querySelector('h3'); if (h) h.textContent = 'Вайб-океан'; const p = settings.querySelector('p'); if (p) p.textContent = 'Пресет задаёт старт под настроение, а ползунки ниже полностью ваши.'; }
+  if (settings && !document.getElementById('oceanSliders')) {
+    const box = document.createElement('div'); box.id = 'oceanSliders'; box.className = 'ocean-sliders';
+    const rows = [['scShare', 'Доля SoundCloud'], ['novelty', 'Новизна'], ['energy', 'Энергия'], ['fame', 'Известность артистов'], ['remix', 'Ремиксы'], ['likeInfluence', 'Сила лайков']];
+    box.innerHTML = '<h4>Настройки океана</h4><p>Язык и откровенные тексты можно выбрать здесь или оставить океану по вкусу.</p>' + rows.map(function (r) { return '<label><span>' + r[1] + ' <b data-ocean-value=' + r[0] + '></b></span><input type=range min=0 max=100 data-ocean-range=' + r[0] + '></label>'; }).join('') + '<label>Язык <select data-ocean-select=language><option value=auto>По вкусу</option><option value=any>Любой</option><option value=ru>Русский</option><option value=en>Иностранный</option><option value=without-words>Без слов</option></select></label><label>Откровенные тексты <select data-ocean-select=explicit><option value=auto>По вкусу</option><option value=allow>Можно</option><option value=block>Не надо</option></select></label>';
+    settings.appendChild(box);
+  }
+  document.querySelectorAll('[data-ocean-preset]').forEach(function (b) { b.addEventListener('click', function () { loadWave(b.dataset.oceanPreset); }); });
+  const prev = document.getElementById('oceanPrevious'); if (prev) prev.addEventListener('click', function () { loadWave(); });
+  const like = document.getElementById('oceanLike'); if (like) like.addEventListener('click', function () { if (queue[current]) toggleLike(queue[current], null).then(oceanSyncPanel); });
+  const dislike = document.getElementById('oceanDislike');
+  if (dislike) dislike.addEventListener('click', function () { const t = queue[current]; if (!t) return; oceanProfile.disliked = Array.from(new Set((oceanProfile.disliked || []).concat([String(t.id), oceanKey(t)]))).slice(-800); oceanBump(oceanProfile.artists, oceanArtist(t), -2); oceanBump(oceanProfile.genres, oceanGenre(t), -1); oceanSave(); nextTrack(true, 'skip'); });
+  document.querySelectorAll('[data-ocean-range]').forEach(function (input) { input.addEventListener('input', function () { oceanSettings[input.dataset.oceanRange] = Number(input.value); oceanSave(); oceanSyncControls(); restartOceanWithSettings(650); }); input.addEventListener('change', function () { oceanSettings[input.dataset.oceanRange] = Number(input.value); restartOceanWithSettings(0); }); });
+  document.querySelectorAll('[data-ocean-select]').forEach(function (s) { s.addEventListener('change', function () { oceanSettings[s.dataset.oceanSelect] = s.value; restartOceanWithSettings(0); }); });
+  const nowLike = document.getElementById('nowLike');
+  if (nowLike) nowLike.addEventListener('click', function () { const t = queue[current]; if (t) setTimeout(function () { oceanBump(oceanProfile.artists, oceanArtist(t), t.liked ? 2.5 : -1.5); oceanBump(oceanProfile.genres, oceanGenre(t), t.liked ? 1.2 : -0.7); oceanSave(); oceanSyncPanel(); }, 60); });
+  audio.addEventListener('ended', function () { if (oceanActive && queue[current]) oceanRecord(queue[current], audio.duration || queue[current].duration, 'finished'); });
+  oceanSyncControls(); oceanSyncPanel();
+  setInterval(oceanSyncPanel, 600);
+})();
+
+
+
+/* vibik-invite-js */
+(function vibikInviteInit() {
+  const profile = document.querySelector('.profile');
+  const avatar = document.getElementById('profileAvatar');
+  if (!profile || !avatar || document.getElementById('vibikInvite')) return;
+  const phrases = [
+    'Я предлагаю запустить Вайб-Океан. Как тебе?',
+    'Включаем Вайб-Океан? Я уже настроил волны под тебя.',
+    'Запустить Вайб-Океан? Соберу поток из Яндекса и SoundCloud.',
+    'Может, сразу в Вайб-Океан? Там будет твой вайб.',
+    'Я готов нырнуть в Вайб-Океан. Ты со мной?',
+    'Как насчёт Вайб-Океана? Начну с твоего прошлого настроения.',
+    'Вайб-Океан уже шумит рядом. Включаем?',
+    'Предлагаю Вайб-Океан. Подберу треки под твой вкус.',
+    'Запускаем океан? Я смешаю знакомое и новое.',
+    'Что скажешь про Вайб-Океан? Первая волна уже готова.',
+    'Я принёс тебе Вайб-Океан. Нажимай, и поплыли.',
+    'Включай Вайб-Океан со мной. Дальше я сам поведу поток.'
+  ];
+  const invite = document.createElement('section');
+  invite.id = 'vibikInvite';
+  invite.className = 'vibik-invite';
+  invite.hidden = true;
+  invite.setAttribute('role', 'dialog');
+  invite.setAttribute('aria-label', 'Предложение Вайбика');
+  invite.setAttribute('aria-describedby', 'vibikInviteText');
+  const armSvg = '<svg class="vibik-invite-arm" viewBox="0 0 368 104" aria-hidden="true"><g class="vibik-arm-sleeve"><rect x="302" y="-8" width="62" height="38" rx="14" transform="rotate(-16 333 11)"/></g><path class="vibik-arm-line" d="M326 10 C292 24 252 40 214 50"/><g class="vibik-hand"><ellipse class="vibik-finger" cx="150" cy="38" rx="11" ry="17"/><ellipse class="vibik-finger" cx="172" cy="36" rx="11" ry="18"/><ellipse class="vibik-finger" cx="194" cy="36" rx="11" ry="18"/><ellipse class="vibik-finger" cx="215" cy="39" rx="11" ry="16"/><ellipse class="vibik-palm" cx="184" cy="60" rx="46" ry="29"/><ellipse class="vibik-thumb" cx="118" cy="66" rx="12" ry="20" transform="rotate(28 118 66)"/></g></svg>';
+  invite.innerHTML = '<div class="vibik-invite-stage">' + armSvg + '<button type="button" class="vibik-invite-agree" id="vibikInviteAgree">Я согласен</button></div>' + '<div class="vibik-invite-cloud"><span class="vibik-invite-tail" aria-hidden="true"></span><button type="button" class="vibik-invite-close" id="vibikInviteClose" aria-label="Закрыть предложение">×</button><p id="vibikInviteText"></p><div class="vibik-invite-actions"><button type="button" class="vibik-invite-later" id="vibikInviteLater">Не сейчас</button></div></div>';
+  document.body.appendChild(invite);
+  const textEl = document.getElementById('vibikInviteText');
+  const agreeButton = document.getElementById('vibikInviteAgree');
+  const laterButton = document.getElementById('vibikInviteLater');
+  const closeButton = document.getElementById('vibikInviteClose');
+  let shownThisLaunch = false;
+  let dismissedThisLaunch = false;
+  let autoTimer = null;
+  let inviteWaveWasActive = false;
+  function pickPhrase() {
+    let last = '';
+    try { last = localStorage.getItem('vibikInviteLastPhrase') || ''; } catch (error) {}
+    const choices = phrases.filter(function (phrase) { return phrase !== last; });
+    const phrase = choices[Math.floor(Math.random() * choices.length)] || phrases[0];
+    try { localStorage.setItem('vibikInviteLastPhrase', phrase); } catch (error) {}
+    return phrase;
+  }
+  function positionInvite() {
+    if (invite.hidden) return;
+    const avatarRect = avatar.getBoundingClientRect();
+    const profileRect = profile.getBoundingClientRect();
+    const anchorX = avatarRect.width ? avatarRect.left + avatarRect.width / 2 : profileRect.left + profileRect.width / 2;
+    const anchorY = avatarRect.height ? avatarRect.bottom : profileRect.bottom;
+    const width = invite.offsetWidth || 368;
+    let left = anchorX - width * 0.897;
+    left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
+    const top = Math.max(8, anchorY - 8);
+    invite.style.left = left + 'px';
+    invite.style.top = top + 'px';
+    invite.style.setProperty('--vibik-anchor-x', (anchorX - left) + 'px');
+  }
+  function inviteReady() {
+    try {
+      if (typeof isReal !== 'function' || !isReal()) return false;
+      if (typeof authRequired !== 'undefined' && authRequired) return false;
+      const modalEl = document.getElementById('settingsModal');
+      if (modalEl && !modalEl.hidden) return false;
+      const karaokeEl = document.getElementById('karaokeOverlay');
+      if (karaokeEl && !karaokeEl.hidden) return false;
+      return true;
+    } catch (error) { return false; }
+  }
+  function hideInvite(markDismissed) {
+    if (invite.hidden) return;
+    if (markDismissed) dismissedThisLaunch = true;
+    invite.classList.remove('is-visible');
+    if (autoTimer) clearTimeout(autoTimer);
+    setTimeout(function () { invite.hidden = true; }, 280);
+    try { profile.dataset.emotion = 'calm'; } catch (error) {}
+  }
+  function showInvite(force) {
+    if (!invite.hidden && invite.classList.contains('is-visible')) return;
+    if (!force && (shownThisLaunch || dismissedThisLaunch)) return;
+    if (!force && !inviteReady()) return;
+    textEl.textContent = pickPhrase();
+    invite.hidden = false;
+    shownThisLaunch = true;
+    inviteWaveWasActive = Boolean((typeof waveActive !== 'undefined' && waveActive) || (typeof oceanActive !== 'undefined' && oceanActive));
+    positionInvite();
+    window.requestAnimationFrame(function () { invite.classList.add('is-visible'); positionInvite(); });
+    try { profile.dataset.emotion = 'happy'; } catch (error) {}
+    if (autoTimer) clearTimeout(autoTimer);
+    autoTimer = setTimeout(function () { hideInvite(false); }, 35000);
+  }
+  agreeButton.addEventListener('click', function () {
+    hideInvite(false);
+    try { profile.dataset.emotion = 'excited'; } catch (error) {}
+    if (typeof loadWave === 'function') { const result = loadWave(); if (result && result.catch) result.catch(function () {}); }
+  });
+  laterButton.addEventListener('click', function () { hideInvite(true); });
+  closeButton.addEventListener('click', function () { hideInvite(true); });
+  profile.addEventListener('click', function () { if (!invite.hidden) hideInvite(false); }, true);
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && !invite.hidden) hideInvite(true); });
+  window.addEventListener('resize', positionInvite);
+  setInterval(function () {
+    if (invite.hidden) return;
+    positionInvite();
+    if (!inviteWaveWasActive && ((typeof waveActive !== 'undefined' && waveActive) || (typeof oceanActive !== 'undefined' && oceanActive))) hideInvite(false);
+  }, 600);
+  let tries = 0;
+  const poll = setInterval(function () {
+    tries++;
+    if (shownThisLaunch || dismissedThisLaunch || tries > 240) { clearInterval(poll); return; }
+    if (inviteReady()) { clearInterval(poll); setTimeout(function () { showInvite(false); }, 900); }
+  }, 400);
+  window.showVibikInvite = function (force) { showInvite(Boolean(force)); };
+})();
+
+/* crossfade-and-ocean-extra 1.2.0 */
+(function crossfadeAndOceanExtraInit() {
+  function stored(key) { try { return localStorage.getItem(key); } catch (error) { return null; } }
+  function clampDuration(value) { value = Number(value); if (!isFinite(value)) value = 6; return Math.max(1, Math.min(12, value)); }
+  const crossfade = { enabled: stored('crossfadeEnabled') !== 'false', duration: clampDuration(stored('crossfadeDuration') || 6), fadeAudio: new Audio(), active: false, pending: false, ramping: false, paused: false, tailSilent: false, incomingFactor: 1, outgoingStartFactor: 1, progress: 0, rampDuration: 0, elapsed: 0, startedAt: 0, pendingLoadSeq: 0, transitionKey: '', raf: 0, pendingTimer: 0, pendingFadeTimer: 0, outgoingTrackId: '', incomingTrackId: '' };
+  crossfade.fadeAudio.preload = 'auto';
+  crossfade.fadeAudio.crossOrigin = 'anonymous';
+  function syncCrossfadeControls() { const toggle = document.getElementById('crossfadeToggle'); const range = document.getElementById('crossfadeDuration'); const value = document.getElementById('crossfadeDurationValue'); if (toggle) toggle.checked = crossfade.enabled; if (range) { range.value = crossfade.duration; range.disabled = !crossfade.enabled; } if (value) value.textContent = crossfade.duration + ' сек'; }
+  function saveCrossfade() { try { localStorage.setItem('crossfadeEnabled', String(crossfade.enabled)); localStorage.setItem('crossfadeDuration', String(crossfade.duration)); } catch (error) {} syncCrossfadeControls(); }
+  function headroom() { const maxGain = eqState.enabled ? Math.max(0, Math.max.apply(null, eqState.gains)) : 0; return Math.pow(10, -maxGain / 36); }
+  function setIncomingFactor(factor) { crossfade.incomingFactor = Math.max(0, Math.min(1, factor)); if (eqGain && audioContext) { try { eqGain.gain.cancelScheduledValues(audioContext.currentTime); eqGain.gain.setTargetAtTime(currentVolume * headroom() * crossfade.incomingFactor, audioContext.currentTime, 0.03); } catch (error) {} audio.volume = 1; } else audio.volume = currentVolume * crossfade.incomingFactor; }
+  function clearCrossfadeTimers() { if (crossfade.raf) cancelAnimationFrame(crossfade.raf); if (crossfade.pendingTimer) clearTimeout(crossfade.pendingTimer); if (crossfade.pendingFadeTimer) clearInterval(crossfade.pendingFadeTimer); crossfade.raf = 0; crossfade.pendingTimer = 0; crossfade.pendingFadeTimer = 0; }
+  function stopFadeAudio() { try { crossfade.fadeAudio.pause(); } catch (error) {} crossfade.fadeAudio.removeAttribute('src'); try { crossfade.fadeAudio.load(); } catch (error) {} }
+  function finishCrossfade() { clearCrossfadeTimers(); crossfade.active = false; crossfade.pending = false; crossfade.ramping = false; crossfade.paused = false; crossfade.tailSilent = false; crossfade.progress = 0; crossfade.transitionKey = ''; crossfade.incomingFactor = 1; stopFadeAudio(); try { applyVolume(); } catch (error) { audio.volume = currentVolume; } }
+  function rampTick(now) { if (!crossfade.ramping || crossfade.paused) return; const elapsed = crossfade.elapsed + (now - crossfade.startedAt) / 1000; const progress = Math.min(1, elapsed / crossfade.rampDuration); crossfade.progress = progress; setIncomingFactor(Math.sin(progress * Math.PI / 2)); crossfade.fadeAudio.volume = Math.max(0, Math.min(1, currentVolume * crossfade.outgoingStartFactor * Math.cos(progress * Math.PI / 2))); if (progress >= 1) { finishCrossfade(); return; } crossfade.raf = requestAnimationFrame(rampTick); }
+  function startRamp() { if (!crossfade.active || crossfade.ramping) return; clearCrossfadeTimers(); crossfade.pending = false; crossfade.ramping = true; crossfade.paused = false; crossfade.elapsed = 0; crossfade.progress = 0; crossfade.outgoingStartFactor = crossfade.tailSilent || currentVolume <= 0 ? 0 : Math.max(0, Math.min(1, crossfade.fadeAudio.volume / currentVolume)); if (!crossfade.tailSilent && crossfade.fadeAudio.src && crossfade.fadeAudio.paused && !crossfade.fadeAudio.ended) { const promise = crossfade.fadeAudio.play(); if (promise && promise.catch) promise.catch(function () {}); } let remaining = Infinity; try { if (isFinite(crossfade.fadeAudio.duration)) remaining = crossfade.fadeAudio.duration - crossfade.fadeAudio.currentTime; } catch (error) {} crossfade.rampDuration = Math.max(0.8, Math.min(crossfade.duration, isFinite(remaining) ? remaining : crossfade.duration)); crossfade.startedAt = performance.now(); crossfade.raf = requestAnimationFrame(rampTick); }
+  function fadePendingTail() { if (!crossfade.active || !crossfade.pending || crossfade.paused) return; const startVolume = crossfade.fadeAudio.volume; const startedAt = performance.now(); crossfade.pendingFadeTimer = setInterval(function () { const progress = Math.min(1, (performance.now() - startedAt) / 1200); crossfade.fadeAudio.volume = startVolume * (1 - progress); if (progress >= 1) { clearInterval(crossfade.pendingFadeTimer); crossfade.pendingFadeTimer = 0; crossfade.tailSilent = true; try { crossfade.fadeAudio.pause(); } catch (error) {} } }, 50); }
+  function startOutgoingTail(track) { const fade = crossfade.fadeAudio; const startAt = Math.max(0, audio.currentTime || 0); clearCrossfadeTimers(); try { fade.pause(); } catch (error) {} fade.src = audio.currentSrc || audio.src; fade.playbackRate = audio.playbackRate || 1; fade.volume = Math.max(0, Math.min(1, currentVolume)); try { fade.currentTime = startAt; } catch (error) {} fade.addEventListener('loadedmetadata', function () { if (Math.abs(fade.currentTime - startAt) > 1.5) { try { fade.currentTime = startAt; } catch (error) {} } }, { once: true }); crossfade.active = true; crossfade.pending = true; crossfade.ramping = false; crossfade.paused = false; crossfade.tailSilent = false; crossfade.progress = 0; crossfade.outgoingTrackId = String(track.id); const promise = fade.play(); if (promise && promise.catch) promise.catch(function () {}); crossfade.pendingTimer = setTimeout(fadePendingTail, Math.max(2500, crossfade.duration * 1000)); }
+  const originalLoadTrack = loadTrack;
+  loadTrack = function (index, autoplay) { const outgoing = queue[current]; const incoming = queue.length ? queue[(index + queue.length) % queue.length] : null; const shouldFade = crossfade.enabled && autoplay && outgoing && incoming && audio.src && !audio.paused && !audio.ended && loadedAudioTrackId === String(outgoing.id) && audio.currentTime > 0.5; if (shouldFade) { if (!crossfade.active || crossfade.ramping) startOutgoingTail(outgoing); crossfade.incomingTrackId = String(incoming.id); setIncomingFactor(0); } else if (!autoplay || !crossfade.enabled) { if (crossfade.active) finishCrossfade(); } const result = originalLoadTrack(index, autoplay); if (crossfade.active && autoplay) crossfade.pendingLoadSeq = loadSeq; else if (crossfade.transitionKey) crossfade.transitionKey = ''; return result; };
+  const originalApplyVolume = applyVolume;
+  applyVolume = function () { originalApplyVolume(); if (crossfade.active) { setIncomingFactor(crossfade.incomingFactor); if (crossfade.pending && !crossfade.pendingFadeTimer && !crossfade.tailSilent) crossfade.fadeAudio.volume = Math.max(0, Math.min(1, currentVolume)); } };
+  const originalPausePlayback = pausePlayback;
+  pausePlayback = function () { originalPausePlayback(); if (!crossfade.active) return; crossfade.paused = true; if (crossfade.ramping) { crossfade.elapsed += (performance.now() - crossfade.startedAt) / 1000; if (crossfade.raf) cancelAnimationFrame(crossfade.raf); crossfade.raf = 0; } try { crossfade.fadeAudio.pause(); } catch (error) {} };
+  audio.addEventListener('play', function () { if (!crossfade.active || !crossfade.paused) return; crossfade.paused = false; if (!crossfade.tailSilent && crossfade.fadeAudio.src && crossfade.fadeAudio.volume > 0.001) { const promise = crossfade.fadeAudio.play(); if (promise && promise.catch) promise.catch(function () {}); } if (crossfade.ramping) { crossfade.startedAt = performance.now(); crossfade.raf = requestAnimationFrame(rampTick); } });
+  audio.addEventListener('playing', function () { if (crossfade.active && crossfade.pending && (!crossfade.pendingLoadSeq || loadSeq === crossfade.pendingLoadSeq)) startRamp(); });
+  crossfade.fadeAudio.addEventListener('ended', function () { if (crossfade.active) finishCrossfade(); });
+  audio.addEventListener('ended', function (event) { if (crossfade.transitionKey && !crossfade.active) event.stopImmediatePropagation(); }, true);
+  audio.addEventListener('timeupdate', function () { if (!crossfade.enabled || crossfade.active || trackLoading || audio.paused || audio.ended) return; const track = queue[current]; if (!track || loadedAudioTrackId !== String(track.id)) return; const duration = audio.duration; if (!isFinite(duration) || duration < 20) return; const remaining = duration - audio.currentTime; const lead = Math.min(crossfade.duration, Math.max(1, duration / 6)); if (remaining > lead || remaining < 0.25) return; const key = String(track.id) + ':' + Math.floor(duration); if (crossfade.transitionKey === key) return; crossfade.transitionKey = key; const repeat = document.getElementById('repeatBtn'); if (repeat && repeat.classList.contains('on')) loadTrack(current, true); else { try { waveFinishType = 'trackFinished'; } catch (error) {} const result = nextTrack(true, 'trackFinished'); if (result && result.catch) result.catch(function () { crossfade.transitionKey = ''; }); } });
+  function createCrossfadeSettings() { const host = document.getElementById('appSettings'); if (!host || document.getElementById('crossfadeSettings')) return; const section = document.createElement('section'); section.className = 'settings-group crossfade-settings'; section.id = 'crossfadeSettings'; section.innerHTML = '<h3>Плавный переход</h3><p>Следующий трек мягко входит поверх хвоста текущего. Длительность задаёт длину перехода и момент запуска следующего трека перед финалом.</p><label class="discord-toggle"><span><strong>Плавный переход между треками</strong><small>Работает при ручном переключении и в конце трека</small></span><input type="checkbox" id="crossfadeToggle"></label><label class="crossfade-duration"><span><strong>Длительность перехода</strong><b id="crossfadeDurationValue"></b></span><input type="range" id="crossfadeDuration" min="1" max="12" step="1"></label>'; host.appendChild(section); document.getElementById('crossfadeToggle').addEventListener('change', function (event) { crossfade.enabled = Boolean(event.target.checked); saveCrossfade(); if (!crossfade.enabled && crossfade.active) finishCrossfade(); }); document.getElementById('crossfadeDuration').addEventListener('input', function (event) { crossfade.duration = clampDuration(event.target.value); saveCrossfade(); }); syncCrossfadeControls(); }
+  createCrossfadeSettings();
+  window.__yandexVibeCrossfade = crossfade;
+  function prefOptions(pref, fallback) { const buttons = Array.from(document.querySelectorAll('[data-pref="' + pref + '"]')); return buttons.length ? buttons.map(function (button) { return [button.dataset.value, button.textContent.trim()]; }) : fallback; }
+  function selectField(id, label, options) { return '<label class="ocean-extra-field"><span>' + label + '</span><select id="' + id + '">' + options.map(function (option) { return '<option value="' + option[0] + '">' + option[1] + '</option>'; }).join('') + '</select></label>'; }
+  function setSelectValue(select, value, fallback) { if (!select) return; select.value = value; if (select.value !== value) select.value = fallback; }
+  function syncOceanExtraControls() { setSelectValue(document.getElementById('oceanMoodSelect'), oceanSettings.mood || appSettings.waveMood || 'all', 'all'); setSelectValue(document.getElementById('oceanDiversitySelect'), oceanSettings.diversity || appSettings.waveDiversity || 'favorite', 'favorite'); setSelectValue(document.getElementById('oceanLanguageSelect'), oceanSettings.language || 'auto', 'auto'); setSelectValue(document.getElementById('oceanExplicitSelect'), oceanSettings.explicit || 'auto', 'auto'); const first = document.getElementById('oceanFirstRun'); if (first) first.hidden = true; }
+  const originalOceanSyncControls = oceanSyncControls;
+  oceanSyncControls = function () { originalOceanSyncControls(); syncOceanExtraControls(); };
+  function refreshOceanQueue() { restartOceanWithSettings(0); }
+  function createOceanExtraSettings() {
+    const panel = document.getElementById('oceanPanel'); if (!panel || document.getElementById('oceanExtraToggle')) return;
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'oceanExtraToggle'; toggle.className = 'ocean-extra-toggle'; toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'oceanExtraSettings'); toggle.innerHTML = '<span class="ocean-extra-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span><span class="ocean-extra-label"><strong>Дополнительные настройки</strong><small>Настроение, язык и параметры потока</small></span><span class="ocean-extra-chevron" aria-hidden="true"></span>';
+    const extra = document.createElement('div'); extra.id = 'oceanExtraSettings'; extra.className = 'ocean-extra-settings'; extra.hidden = true;
+    extra.innerHTML = '<div class="ocean-extra-grid">' + selectField('oceanMoodSelect', 'Настроение', prefOptions('waveMood', [['all', 'Любое'], ['calm', 'Спокойное'], ['active', 'Активное'], ['sad', 'Грустное']])) + selectField('oceanDiversitySelect', 'Подбор', [['favorite', 'Знакомое'], ['discover', 'Новое']]) + selectField('oceanLanguageSelect', 'Язык', [['auto', 'По вкусу'], ['any', 'Любой'], ['ru', 'Русский'], ['en', 'Иностранный'], ['without-words', 'Без слов']]) + selectField('oceanExplicitSelect', 'Откровенные тексты', [['auto', 'По вкусу'], ['allow', 'Можно'], ['block', 'Не надо']]) + '</div><div id="oceanExtraSliders"></div>';
+    panel.appendChild(toggle); panel.appendChild(extra);
+    const sliders = document.getElementById('oceanSliders'); const slidersHost = document.getElementById('oceanExtraSliders');
+    if (sliders && slidersHost) { Array.from(sliders.querySelectorAll('label')).forEach(function (label) { if (label.querySelector('select')) label.remove(); }); const heading = sliders.querySelector('h4'); if (heading) heading.textContent = 'Параметры потока'; const text = sliders.querySelector('p'); if (text) text.textContent = 'Изменения сразу перезапустят океан с новыми настройками.'; slidersHost.appendChild(sliders); }
+    function setOpen(open) { extra.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); toggle.classList.toggle('open', open); panel.classList.toggle('ocean-extra-open', open); const win = document.getElementById('waveWindow'); if (win) win.classList.toggle('ocean-extra-open', open); if (open) syncOceanExtraControls(); }
+    toggle.addEventListener('click', function () { setOpen(extra.hidden); });
+    const oldSettings = document.getElementById('waveSettingsOpen'); if (oldSettings) { const clone = oldSettings.cloneNode(true); oldSettings.replaceWith(clone); clone.addEventListener('click', function () { setOpen(true); panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); }); }
+    document.getElementById('oceanMoodSelect').addEventListener('change', function (event) { oceanSettings.mood = event.target.value; appSettings.waveMood = event.target.value; try { localStorage.removeItem('waveSettingsApplied'); } catch (error) {} oceanSave(); applyAppSettings(); syncOceanExtraControls(); refreshOceanQueue(); });
+    document.getElementById('oceanDiversitySelect').addEventListener('change', function (event) { oceanSettings.diversity = event.target.value; appSettings.waveDiversity = event.target.value; try { localStorage.removeItem('waveSettingsApplied'); } catch (error) {} oceanSave(); applyAppSettings(); syncOceanExtraControls(); refreshOceanQueue(); });
+    document.getElementById('oceanLanguageSelect').addEventListener('change', function (event) { oceanSettings.language = event.target.value; appSettings.waveLanguage = event.target.value === 'auto' ? 'any' : event.target.value; try { localStorage.removeItem('waveSettingsApplied'); } catch (error) {} oceanSave(); applyAppSettings(); oceanSyncControls(); refreshOceanQueue(); });
+    document.getElementById('oceanExplicitSelect').addEventListener('change', function (event) { oceanSettings.explicit = event.target.value; oceanSave(); oceanSyncControls(); refreshOceanQueue(); });
+    syncOceanExtraControls();
+    window.__yandexVibeOceanExtra = { setOpen: setOpen, isOpen: function () { return !extra.hidden; } };
+  }
+  createOceanExtraSettings();
+})();

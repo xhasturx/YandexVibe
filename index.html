@@ -16,7 +16,7 @@
       <button class='nav' data-target='library'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M5 4h3v16H5zM11 4h3v16h-3zM17.2 5.2l2.8.8-4.2 14.8-2.8-.8z'/></svg></span><small>Библиотека</small></button>
       <button class='nav' data-target='favorites'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M12 20.7C6.4 17 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.4.9 4.4 2.4C13 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7.1-9 10.8z'/></svg></span><small>Любимое</small></button>
       <button class='nav' data-target='playlists'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M9 6h11M9 12h11M9 18h11'/><circle cx='5' cy='6' r='1'/><circle cx='5' cy='12' r='1'/><circle cx='5' cy='18' r='1'/></svg></span><small>Плейлисты</small></button>
-      <button class='nav wave-play' data-target='home'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M3 12h3l2-6 4 12 3-8 2 2h4'/></svg></span><small>Волна</small></button>
+      <button class='nav wave-play' data-target='home'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><path d='M3 12h3l2-6 4 12 3-8 2 2h4'/></svg></span><small>Океан</small></button>
     </nav>
     <button class='rail-button settings-open'><span><svg class='icon-svg' viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='8' r='4'/><path d='M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6'/></svg></span><small>Аккаунт</small></button>
   </aside>
@@ -27,25 +27,46 @@
     </header>
     <section class='view active' id='home'>
       <div class='page-head'><div><h1>Главная</h1><p>Яндекс Музыка и SoundCloud в одном основном каталоге</p></div></div>
-      <div class='chips'><button class='chip active'>Все</button><button class='chip wave-play'>Моя волна</button><button class='chip' data-goto='playlists'>Плейлисты</button><button class='chip' data-goto='favorites'>Любимое</button></div>
+      <div class='chips'><button class='chip active'>Все</button><button class='chip wave-play'>Вайб-океан</button><button class='chip' data-goto='playlists'>Плейлисты</button><button class='chip' data-goto='favorites'>Любимое</button></div>
       
-<section class='wave-window wave-window-embedded is-open' id='waveWindow' aria-label='Моя волна'>
+<section class='wave-window wave-window-embedded is-open' id='waveWindow' aria-label='Вайб-океан'>
   <canvas id='waveWindowCanvas' aria-hidden='true'></canvas>
   <div class='wave-window-shade' aria-hidden='true'></div>
   <header class='wave-window-head'>
     <div>
-      <span class='wave-window-kicker'>Яндекс Музыка</span>
-      <h2>Моя волна</h2>
-      <p id='waveWindowStatus'>Нажмите play, чтобы запустить волну</p>
+      <span class='wave-window-kicker'>Яндекс Музыка + SoundCloud</span>
+      <h2>Вайб-океан</h2>
+      <p id='waveWindowStatus'>Вайбик предлагает включить океан</p>
     </div>
-    <button type='button' class='wave-window-settings' id='waveSettingsOpen'>Настройки волны</button>
+    <button type='button' class='wave-window-settings' id='waveSettingsOpen'>Настройки океана</button>
   </header>
-  <button type='button' class='wave-window-play' id='waveWindowPlay' aria-label='Запустить Мою волну'><span id='waveWindowPlayIcon'></span></button>
+  <button type='button' class='wave-window-play' id='waveWindowPlay' aria-label='Запустить Вайб-океан'><span id='waveWindowPlayIcon'></span></button>
   <div class='wave-window-track' aria-live='polite'>
     <span class='thumb wave-window-cover' id='waveWindowCover' aria-hidden='true'>М</span>
     <div class='wave-window-track-text'>
-      <strong id='waveWindowTitle'>Моя волна</strong>
-      <span id='waveWindowArtist'>Персональный поток треков</span>
+      <strong id='waveWindowTitle'>Вайб-океан</strong>
+      <span id='waveWindowArtist'>Яндекс Музыка и SoundCloud под ваше настроение</span>
+    </div>
+  </div>
+  <div class='ocean-panel' id='oceanPanel'>
+    <div class='ocean-prompt'><strong id='oceanPromptTitle'>Вайбик предлагает включить Вайб-океан</strong><span id='oceanReaction'>Выберите настроение или продолжите прошлый выбор</span></div>
+    <div class='ocean-presets' role='group' aria-label='Пресеты Вайб-океана'>
+      <button type='button' data-ocean-preset='calm'>Тихий прилив</button>
+      <button type='button' data-ocean-preset='flow'>Ровный поток</button>
+      <button type='button' data-ocean-preset='storm'>Шторм</button>
+      <button type='button' data-ocean-preset='night'>Ночной океан</button>
+      <button type='button' data-ocean-preset='discover'>Открытая вода</button>
+    </div>
+    <div class='ocean-actions'>
+      <button type='button' id='oceanPrevious'>Прошлый выбор</button>
+      <button type='button' id='oceanLike' aria-label='Нравится текущий трек'>♡</button>
+      <button type='button' id='oceanDislike'>Не моё</button>
+      <span class='ocean-source' id='oceanSource'>Яндекс + SoundCloud</span>
+      <span class='ocean-reason' id='oceanReason'>Океан учится на лайках, истории и дослушиваниях</span>
+    </div>
+    <div class='ocean-first' id='oceanFirstRun'>
+      <label>Язык <select data-ocean-select='language'><option value='auto'>По вкусу</option><option value='any'>Любой</option><option value='ru'>Русский</option><option value='en'>Иностранный</option><option value='without-words'>Без слов</option></select></label>
+      <label>Откровенные тексты <select data-ocean-select='explicit'><option value='auto'>По вкусу</option><option value='allow'>Можно</option><option value='block'>Не надо</option></select></label>
     </div>
   </div>
 </section>

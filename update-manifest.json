@@ -1,33 +1,33 @@
 {
   "schemaVersion": 1,
-  "version": "1.1.2",
+  "version": "1.2.0",
   "bootstrapVersion": 1,
   "electronVersion": "35.7.5",
   "bootstrapHash": "64305f7bfe53c09e7758ac4665ea0026569e9286d1a66aea5fd3407ee8e680dc",
   "full": {
-    "asset": "YandexVibe-1.1.2-windows-x64.exe",
-    "sha256": "4c235c83fd6cf189643f599ec04e88b36e99bb6387df7a43ce741be939afe6d1",
-    "size": 84333702
+    "asset": "YandexVibe-1.2.0-windows-x64.exe",
+    "sha256": "a2746d91be2f73cb386e5d96a9928814f67a8d25243a5c62935c387668d588aa",
+    "size": 84277935
   },
-  "generatedAt": "2026-12-20T00:34:19.635Z",
+  "generatedAt": "2026-12-20T22:57:29.162Z",
   "files": [
     {
       "path": "index.html",
       "asset": "update-index.html",
-      "sha256": "e18e62bd88635ec494c63361b00ab8e3c1abbe3f0622a515ba9104354e303101",
-      "size": 34599
+      "sha256": "3403fb5cb9ac34f0a460f0e37e0e3bded24e3c1e07ec9fb0b2d38622f0a48dde",
+      "size": 36657
     },
     {
       "path": "styles.css",
       "asset": "update-styles.css",
-      "sha256": "efbedeaaa9677b3e31f5990be844e74548206c8d3466a406cc3b0ca682bf4656",
-      "size": 205097
+      "sha256": "f8cff660a599163a60d502a9381b11db9044682fa7d4d7d8a61b96513952d6de",
+      "size": 218445
     },
     {
       "path": "app.js",
       "asset": "update-app.js",
-      "sha256": "24cad6f2e05102ebc5269b93c0b7a0e8230aba9dc68630781b066130dbef96a9",
-      "size": 297162
+      "sha256": "5ccdc9c943480dd2f6d2376f2f1001160ec2dc2c3bead24faa58e994e2a12b9c",
+      "size": 363773
     },
     {
       "path": "update-core.js",
@@ -38,8 +38,8 @@
     {
       "path": "app-main.js",
       "asset": "update-app-main.js",
-      "sha256": "8cf8d7b19f5f1ce037244b20a2ce590bf6bf8925f6ad5a475c39ee95a01036ff",
-      "size": 136585
+      "sha256": "2d3d98cbcd5d2855261ca513a4707b1e0057c5b4a21393419c62ed380aa54821",
+      "size": 146866
     },
     {
       "path": "plugin-core.js",
@@ -56,8 +56,8 @@
     {
       "path": "asr_align.py",
       "asset": "update-asr_align.py",
-      "sha256": "20855727819d43ae6e73ea970892b32c2911ee1f5ca7dfed5000b3bf62e21ef5",
-      "size": 11907
+      "sha256": "829952e41582eeac3678948e7aabe018446b1c31a98e9a1f07484cd22c0ca92d",
+      "size": 12147
     }
   ]
 }

@@ -39,4 +39,8 @@ assert.ok(appMain.includes('fs.rmSync(updatePointerPath()'));
 assert.ok(!appMain.includes('fullUpdateRequired: true'));
 assert.ok(publish.includes('bootstrapHash'));
 assert.ok(publish.includes('pkg.build.files.filter'));
+assert.ok(appMain.includes('cancelStaleFullAsr'));
+assert.ok(appMain.includes('pythonCommandCandidates().slice(0, 1)'));
+assert.ok(appMain.includes('180000, owner'));
+assert.ok(appMain.includes("PYTHONIOENCODING: 'utf-8'"));
 console.log('update-core tests passed');

@@ -8,7 +8,7 @@ const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
 const { Readable } = require('stream');
-try { app.setPath('userData', path.join(app.getPath('appData'), 'YandexMusicNeo')); } catch (error) {}
+try { app.setPath('userData', process.env.YANDEXVIBE_USER_DATA_DIR || path.join(app.getPath('appData'), 'YandexMusicNeo')); } catch (error) {}
 
 const updateCore = require('./update-core');
 const { registerPluginHandlers } = require('./plugin-core');
@@ -893,6 +893,71 @@ function ensureStreamServer() {
           fs.createReadStream(file, { start: start, end: end }).pipe(res);
           return;
         }
+        if (parsed.pathname === '/hlsmp3') {
+          const targetUrl = new URL(parsed.searchParams.get('u') || '');
+          if (targetUrl.protocol !== 'https:' || !/(^|\.)(sndcdn\.com|soundcloud\.(com|cloud))$/.test(targetUrl.hostname)) {
+            res.writeHead(403, cors);
+            res.end();
+            return;
+          }
+          if (req.method === 'HEAD') {
+            res.writeHead(200, Object.assign({}, cors, { 'content-type': 'audio/mpeg', 'accept-ranges': 'none', 'cache-control': 'no-store' }));
+            res.end();
+            return;
+          }
+          try {
+            let playlistText = (await fetchSoundCloudBuffer(targetUrl.href)).toString('utf8');
+            let playlistLines = playlistText.split(String.fromCharCode(10)).map(function (line) { return line.trim(); }).filter(Boolean);
+            if (playlistText.indexOf('#EXT-X-STREAM-INF') !== -1) {
+              const variantLine = playlistLines.find(function (line) { return line.charAt(0) !== '#'; });
+              if (variantLine) {
+                playlistText = (await fetchSoundCloudBuffer(new URL(variantLine, targetUrl.href).toString())).toString('utf8');
+                playlistLines = playlistText.split(String.fromCharCode(10)).map(function (line) { return line.trim(); }).filter(Boolean);
+              }
+            }
+            const segmentUrls = [];
+            let hasMap = false;
+            playlistLines.forEach(function (line) {
+              if (line.indexOf('#EXT-X-MAP:') === 0) {
+                hasMap = true;
+                const marker = 'URI=' + String.fromCharCode(34);
+                const start = line.indexOf(marker);
+                if (start !== -1) { const end = line.indexOf(String.fromCharCode(34), start + marker.length); if (end !== -1) segmentUrls.push(new URL(line.slice(start + marker.length, end), targetUrl.href).toString()); }
+              } else if (line.charAt(0) !== '#') segmentUrls.push(new URL(line, targetUrl.href).toString());
+            });
+            if (hasMap && segmentUrls.length) {
+              if (!res.headersSent) res.writeHead(200, Object.assign({}, cors, { 'content-type': 'audio/mp4', 'accept-ranges': 'none', 'cache-control': 'no-store' }));
+              const pendingSegments = new Map();
+              function fetchSegmentAt(index) { if (!pendingSegments.has(index)) pendingSegments.set(index, fetchSoundCloudBuffer(segmentUrls[index])); return pendingSegments.get(index); }
+              for (let index = 0; index < segmentUrls.length; index++) {
+                const part = await fetchSegmentAt(index);
+                if (res.writableEnded || res.destroyed) return;
+                res.write(part);
+              }
+              try { res.end(); } catch (endError) {}
+              return;
+            }
+          } catch (mp4Error) { if (res.headersSent) { try { res.end(); } catch (endError) {} return; } }
+          const playlistUrl = 'http://127.0.0.1:' + streamPort + '/stream?u=' + encodeURIComponent(targetUrl.href);
+          const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-allowed_extensions', 'ALL', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', playlistUrl, '-vn', '-ac', '2', '-ar', '44100', '-codec:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+          let sent = false;
+          let stderr = '';
+          child.stderr.on('data', function (data) { stderr += data; if (stderr.length > 2000) stderr = stderr.slice(-2000); });
+          child.stdout.once('data', function (chunk) {
+            sent = true;
+            res.writeHead(200, Object.assign({}, cors, { 'content-type': 'audio/mpeg', 'accept-ranges': 'none', 'cache-control': 'no-store' }));
+            res.write(chunk);
+            child.stdout.pipe(res);
+          });
+          function fail() {
+            if (!sent && !res.headersSent) { try { res.writeHead(502, cors); } catch (error) {} }
+            try { res.end(); } catch (error) {}
+          }
+          child.on('error', fail);
+          child.on('close', function (code) { if (!sent) fail(); else { try { res.end(); } catch (error) {} } });
+          res.on('close', function () { if (!res.writableEnded) { try { child.kill(); } catch (error) {} } });
+          return;
+        }
         if (parsed.pathname !== '/stream') {
           res.writeHead(404, cors);
           res.end();
@@ -909,7 +974,13 @@ function ensureStreamServer() {
           'Accept': 'audio/*,*/*;q=0.8'
         };
         if (req.headers.range) headers.Range = req.headers.range;
-        const upstream = await fetch(targetUrl, { headers: headers, signal: controller.signal, redirect: 'follow' });
+        else if (targetUrl.hostname.indexOf('soundcloud.cloud') !== -1 || targetUrl.hostname.indexOf('sndcdn.com') !== -1) headers.Range = 'bytes=0-';
+        let upstream;
+        if (targetUrl.hostname.indexOf('sndcdn.com') !== -1) {
+          upstream = await soundcloudFetch(targetUrl.href, { headers: headers, redirect: 'follow' });
+        } else {
+          try { upstream = await fetch(targetUrl, { headers: headers, signal: controller.signal, redirect: 'follow' }); } catch (upstreamError) { upstream = await soundcloudFetch(targetUrl.href, { headers: headers, redirect: 'follow' }); }
+        }
         const out = Object.assign({}, cors, {
           'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
           'Cache-Control': 'no-store'
@@ -1012,28 +1083,51 @@ let soundcloudClientIdValue = '';
 let soundcloudClientIdAt = 0;
 class BoundedMap extends Map { constructor(limit) { super(); this.limit = Math.max(1, Number(limit) || 1); } set(key, value) { if (this.has(key)) this.delete(key); super.set(key, value); while (this.size > this.limit) this.delete(this.keys().next().value); return this; } }
 const soundcloudTrackCache = new BoundedMap(300);
+async function soundcloudFetch(url, options) {
+  const opts = options || {};
+  try {
+    const electronNet = require('electron').net;
+    if (electronNet && electronNet.fetch) {
+      const request = electronNet.fetch(url, opts);
+      request.catch(function () {});
+      return await Promise.race([request, new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('SoundCloud timeout')); }, 25000); })]);
+    }
+  } catch (error) { if (error && /timeout/i.test(String(error.message || error))) throw error; }
+  return fetch(url, opts);
+}
 async function soundcloudClientId(force) {
   if (!force && soundcloudClientIdValue && Date.now() - soundcloudClientIdAt < 21600000) return soundcloudClientIdValue;
-  const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json,text/html' };
-  const page = await fetch('https://soundcloud.com/discover', { headers: headers });
-  if (!page.ok) throw new Error('SoundCloud недоступен');
-  const html = await page.text();
-  const scripts = html.split('https://a-v2.sndcdn.com/assets/').slice(1).map(function (part) { return 'https://a-v2.sndcdn.com/assets/' + part.split(String.fromCharCode(34))[0].split(String.fromCharCode(39))[0].split(' ')[0]; }).filter(function (url) { return url.slice(-3) === '.js'; });
-  for (const script of scripts.slice().reverse()) {
-    const response = await fetch(script, { headers: headers });
-    if (!response.ok) continue;
-    const js = await response.text();
-    const match = (function () { let pos = js.indexOf('client_id'); while (pos !== -1) { const tail = js.slice(pos + 9, pos + 90); const token = tail.split(/[^A-Za-z0-9]+/).filter(function (part) { return part.length >= 20; })[0]; if (token) return [token, token]; pos = js.indexOf('client_id', pos + 9); } return null; })();
-    if (match) { soundcloudClientIdValue = match[1]; soundcloudClientIdAt = Date.now(); return soundcloudClientIdValue; }
+  const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'text/html,application/json' };
+  function timed(url, options, ms) { const request = soundcloudFetch(url, options); request.catch(function () {}); return Promise.race([request, new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('SoundCloud timeout')); }, ms); })]); }
+  function tokensFrom(text, out) { ['client_id', 'clientId'].forEach(function (key) { let pos = text.indexOf(key); let seen = 0; while (pos !== -1 && seen < 40) { const tail = text.slice(pos + key.length, pos + key.length + 160); tail.split(/[^A-Za-z0-9]+/).filter(function (x) { return x.length >= 20 && x.length <= 40; }).slice(0, 3).forEach(function (x) { if (out.indexOf(x) === -1) out.push(x); }); pos = text.indexOf(key, pos + key.length); seen++; } }); }
+  async function valid(token) { try { const u = new URL('https://api-v2.soundcloud.com/search/tracks'); u.searchParams.set('q', 'phonk'); u.searchParams.set('limit', '1'); u.searchParams.set('client_id', token); const r = await timed(u.href, { headers: { 'User-Agent': headers['User-Agent'], 'Accept': 'application/json' } }, 10000); if (!r.ok) return false; const data = await r.json().catch(function () { return null; }); return Boolean(data && Array.isArray(data.collection) && data.collection.length); } catch (error) { return false; } }
+  const hosts = ['https://m.soundcloud.com/discover', 'https://m.soundcloud.com/'];
+  let lastError = null;
+  for (const host of hosts) {
+    try {
+      const page = await timed(host, { headers: headers }, 15000);
+      if (!page.ok) throw new Error('SoundCloud HTTP ' + page.status);
+      const html = await page.text();
+      const candidates = [];
+      tokensFrom(html, candidates);
+      const scripts = [];
+      ['src=', 'href='].forEach(function (marker) { html.split(marker).slice(1).forEach(function (part) { let v = part; if (v[0] === String.fromCharCode(34) || v[0] === String.fromCharCode(39)) v = v.slice(1); v = v.split(String.fromCharCode(34))[0].split(String.fromCharCode(39))[0].split(' ')[0].split('>')[0]; if (v.indexOf('.js') !== -1) { try { const u = new URL(v, host).href; if (scripts.indexOf(u) === -1) scripts.push(u); } catch (error) {} } }); });
+      for (let i = 0; i < scripts.length; i += 8) {
+        const batch = scripts.slice(i, i + 8);
+        const texts = await Promise.all(batch.map(async function (url) { try { const r = await timed(url, { headers: { 'User-Agent': headers['User-Agent'] } }, 8000); return r.ok ? await r.text() : ''; } catch (error) { return ''; } }));
+        texts.forEach(function (t) { if (t) tokensFrom(t, candidates); });
+        for (const token of candidates.splice(0, candidates.length)) { if (await valid(token)) { soundcloudClientIdValue = token; soundcloudClientIdAt = Date.now(); return token; } }
+      }
+    } catch (error) { lastError = error; }
   }
-  throw new Error('SoundCloud не отдал ключ каталога');
+  throw lastError || new Error('SoundCloud не отдал ключ каталога');
 }
 async function soundcloudJson(pathValue, params, retry) {
   const clientId = await soundcloudClientId(false);
   const url = new URL('https://api-v2.soundcloud.com' + pathValue);
   Object.keys(params || {}).forEach(function (key) { url.searchParams.set(key, String(params[key])); });
   url.searchParams.set('client_id', clientId);
-  const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
+  const response = await soundcloudFetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
   if ((response.status === 401 || response.status === 403) && retry !== false) { await soundcloudClientId(true); return soundcloudJson(pathValue, params, false); }
   if (!response.ok) throw new Error('SoundCloud вернул ошибку ' + response.status);
   return response.json();
@@ -1046,7 +1140,7 @@ function normalizeSoundCloudTrack(item) {
   if (!transcodings.some(function (entry) { const protocol = entry.format && entry.format.protocol; return protocol === 'progressive' || protocol === 'hls'; })) return null;
   const username = item.user && item.user.username ? item.user.username : 'SoundCloud';
   soundcloudTrackCache.set(String(item.id), item);
-  return { id: 'sc:' + item.id, source: 'soundcloud', title: item.title, artist: username, artists: [{ id: null, name: username, cover: '' }], duration: Math.round((Number(item.duration) || 0) / 1000), tag: 'SoundCloud', cover: String(item.artwork_url || (item.user && item.user.avatar_url) || '').replace('-large.', '-t500x500.'), gradient: '--a:#ff5500;--b:#7c2d12', liked: false, fullId: null, permalink: item.permalink_url || '', progressive: transcodings.some(function (entry) { return entry.format && entry.format.protocol === 'progressive'; }), playbackCount: Number(item.playback_count) || 0 };
+  return { id: 'sc:' + item.id, source: 'soundcloud', title: item.title, artist: username, artists: [{ id: null, name: username, cover: '' }], duration: Math.round((Number(item.duration) || 0) / 1000), tag: item.genre || 'SoundCloud', genre: item.genre || '', tagList: item.tag_list || '', cover: String(item.artwork_url || (item.user && item.user.avatar_url) || '').replace('-large.', '-t500x500.'), gradient: '--a:#ff5500;--b:#7c2d12', liked: false, fullId: null, permalink: item.permalink_url || '', progressive: transcodings.some(function (entry) { return entry.format && entry.format.protocol === 'progressive'; }), playbackCount: Number(item.playback_count) || 0, likesCount: Number(item.likes_count) || 0, repostsCount: Number(item.reposts_count) || 0, followersCount: Number(item.user && item.user.followers_count) || 0, createdAt: item.created_at || '', explicit: Boolean(item.explicit) };
 }
 async function soundcloudCatalog(query) {
   const queries = query ? [query] : ['phonk', 'electronic', 'lofi', 'hip hop', 'indie'];
@@ -1074,7 +1168,7 @@ async function soundcloudStreamUrls(trackId, permalink) {
   for (const transcoding of transcodings) {
     if (!transcoding.url) continue;
     const separator = transcoding.url.indexOf('?') === -1 ? '?' : '&';
-    const response = await fetch(transcoding.url + separator + 'client_id=' + encodeURIComponent(await soundcloudClientId(false)), { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
+    const response = await soundcloudFetch(transcoding.url + separator + 'client_id=' + encodeURIComponent(await soundcloudClientId(false)), { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'application/json' } });
     if (!response.ok) continue;
     const data = await response.json().catch(function () { return null; });
     if (data && data.url && urls.indexOf(data.url) === -1) urls.push(data.url);
@@ -1090,6 +1184,16 @@ ipcMain.handle('sc:catalog', async (event, payload) => soundcloudCatalog(payload
 ipcMain.handle('ym:stream', async (event, payload) => {
   if (!payload || !payload.trackId) throw new Error('Не указан трек');
   if (payload.source === 'soundcloud' || String(payload.trackId).indexOf('sc:') === 0) {
+    const directUrls = await soundcloudStreamUrls(payload.trackId, payload.permalink || '');
+    const progressive = directUrls.find(function (url) { return url.indexOf('.m3u8') === -1; });
+    if (progressive) {
+      return proxyStreamUrl(progressive);
+    }
+    const hls = directUrls.find(function (url) { return url.indexOf('.m3u8') !== -1; });
+    if (hls) {
+      const port = await ensureStreamServer();
+      return 'http://127.0.0.1:' + port + '/hlsmp3?u=' + encodeURIComponent(hls);
+    }
     const file = await downloadAudioForAlignment('', payload.trackId);
     const port = await ensureStreamServer();
     return 'http://127.0.0.1:' + port + '/cache?f=' + encodeURIComponent(path.basename(file));
@@ -1962,17 +2066,33 @@ function alignmentCacheDir() {
 }
 async function fetchSoundCloudBuffer(url) {
   let lastError = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(function () { controller.abort(); }, 30000);
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': '*/*', 'Referer': 'https://soundcloud.com/' }, signal: controller.signal });
-      if (!response.ok) throw new Error('SoundCloud HTTP ' + response.status);
-      return Buffer.from(await response.arrayBuffer());
+      async function grab(useElectron, ms) {
+        const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36', 'Accept': 'audio/*,*/*;q=0.8', 'Range': 'bytes=0-' };
+        if (useElectron) {
+          const response = await soundcloudFetch(url, { headers: headers });
+          if (!response.ok) throw new Error('SoundCloud HTTP ' + response.status);
+          return Buffer.from(await response.arrayBuffer());
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(function () { controller.abort(); }, ms);
+        try {
+          const response = await fetch(url, { headers: headers, signal: controller.signal, redirect: 'follow' });
+          if (!response.ok) throw new Error('SoundCloud HTTP ' + response.status);
+          return Buffer.from(await response.arrayBuffer());
+        } finally { clearTimeout(timer); }
+      }
+      async function raceGrab(useElectron, ms) {
+        const work = grab(useElectron, ms);
+        work.catch(function () {});
+        return Promise.race([work, new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('SoundCloud segment timeout')); }, ms); })]);
+      }
+      try { return await raceGrab(false, 7000); } catch (plainError) { return await raceGrab(true, 9000); }
     } catch (error) {
       lastError = error;
-      if (attempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 500 * (attempt + 1)); });
-    } finally { clearTimeout(timer); }
+      if (attempt < 2) await new Promise(function (resolve) { setTimeout(resolve, 400 * (attempt + 1)); });
+    }
   }
   throw lastError || new Error('SoundCloud download failed');
 }
@@ -1994,8 +2114,8 @@ async function downloadSoundCloudHlsToMp3(direct, file) {
   });
   if (!urls.length) throw new Error('SoundCloud playlist has no segments');
   const buffers = new Array(urls.length);
-  for (let start = 0; start < urls.length; start += 4) {
-    const batch = urls.slice(start, start + 4);
+  for (let start = 0; start < urls.length; start += 8) {
+    const batch = urls.slice(start, start + 8);
     const parts = await Promise.all(batch.map(function (url) { return fetchSoundCloudBuffer(url); }));
     parts.forEach(function (part, index) { buffers[start + index] = part; });
   }
@@ -2042,7 +2162,7 @@ async function downloadAudioForAlignmentInner(token, trackId) {
         if (direct.indexOf('.m3u8') !== -1) {
           await downloadSoundCloudHlsToMp3(direct, file);
         } else {
-          const response = await fetch(direct, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36' } });
+          const response = await soundcloudFetch(direct, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36' } });
           if (!response.ok) throw new Error('Не удалось скачать аудио SoundCloud');
           fs.writeFileSync(file, Buffer.from(await response.arrayBuffer()));
         }
@@ -2102,21 +2222,35 @@ function pythonCommandCandidates() {
   return resolved.length ? resolved : raw;
 }
 let asrProcessQueue = Promise.resolve();
-function runProcess(command, args, timeoutMs) {
-  const job = asrProcessQueue.then(function () { return runProcessNow(command, args, timeoutMs); });
+let activeAsrChild = null;
+let activeAsrOwner = '';
+function cancelStaleFullAsr(owner) {
+  if (activeAsrChild && activeAsrOwner && owner && activeAsrOwner !== String(owner)) {
+    try { activeAsrChild.kill(); } catch (error) {}
+  }
+}
+function runProcess(command, args, timeoutMs, owner) {
+  const job = asrProcessQueue.then(function () {
+    if (owner && latestLyricsTrackId && String(owner) !== latestLyricsTrackId) throw new Error('ASR cancelled');
+    return runProcessNow(command, args, timeoutMs, owner);
+  });
   asrProcessQueue = job.catch(function () {});
   return job;
 }
-function runProcessNow(command, args, timeoutMs) {
+function runProcessNow(command, args, timeoutMs, owner) {
   return new Promise(function (resolve, reject) {
-    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }) });
+    activeAsrChild = child;
+    activeAsrOwner = owner ? String(owner) : '';
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(function () { try { child.kill(); } catch (error) {} reject(new Error('ASR timeout')); }, timeoutMs);
+    let settled = false;
+    function finish() { if (activeAsrChild === child) { activeAsrChild = null; activeAsrOwner = ''; } }
+    const timer = setTimeout(function () { if (settled) return; settled = true; finish(); try { child.kill(); } catch (error) {} reject(new Error('ASR timeout')); }, timeoutMs);
     child.stdout.on('data', function (data) { stdout += data; });
     child.stderr.on('data', function (data) { stderr += data; if (stderr.length > 8000) stderr = stderr.slice(-8000); });
-    child.on('error', function (error) { clearTimeout(timer); reject(error); });
-    child.on('close', function (code) { clearTimeout(timer); if (code === 0) resolve({ stdout: stdout, stderr: stderr }); else reject(new Error('ASR failed ' + code + ': ' + stderr.slice(-1200))); });
+    child.on('error', function (error) { clearTimeout(timer); finish(); if (!settled) { settled = true; reject(error); } });
+    child.on('close', function (code) { clearTimeout(timer); finish(); if (settled) return; settled = true; if (code === 0) resolve({ stdout: stdout, stderr: stderr }); else reject(new Error('ASR failed ' + code + ': ' + stderr.slice(-1200))); });
   });
 }
 function detectLyricsLanguage(text) {
@@ -2128,7 +2262,7 @@ function detectLyricsLanguage(text) {
   return 'auto';
 }
 
-async function runWhisperTranscription(audioFile, language) {
+async function runWhisperTranscription(audioFile, language, owner) {
   const dir = alignmentCacheDir();
   const model = process.env.YANDEXVIBE_ASR_MODEL || 'auto';
   const size = fs.existsSync(audioFile) ? fs.statSync(audioFile).size : 0;
@@ -2140,11 +2274,11 @@ async function runWhisperTranscription(audioFile, language) {
     } catch (error) {}
   }
   const script = asrScriptPath();
-  const candidates = pythonCommandCandidates();
+  const candidates = pythonCommandCandidates().slice(0, 1);
   let lastError = null;
   for (const candidate of candidates) {
     try {
-      await runProcess(candidate[0], candidate[1].concat([script, audioFile, outFile, model, language || 'auto']), 600000);
+      await runProcess(candidate[0], candidate[1].concat([script, audioFile, outFile, model, language || 'auto']), 180000, owner);
       const data = JSON.parse(fs.readFileSync(outFile, 'utf8'));
       return { words: data.words || [], language: data.language || language || 'auto', duration: data.duration || 0 };
     } catch (error) { lastError = error; }
@@ -2162,7 +2296,8 @@ async function alignExternalLyrics(payload, result) {
   if (lyricsAlignmentJobs.has(key)) return lyricsAlignmentJobs.get(key);
   const job = (async function () {
     const audioFile = await downloadAudioForAlignment(payload.token, payload.trackId);
-    const asrWords = await runWhisperAsr(audioFile, detectLyricsLanguage(result.text));
+    const transcription = await runWhisperTranscription(audioFile, detectLyricsLanguage(result.text), payload.trackId);
+    const asrWords = transcription.words;
     const aligned = alignLyricsWithAsr(result.text, Boolean(result.synced), asrWords, Number(payload.duration) || 0);
     if (!aligned) return null;
     const enhanced = { text: aligned.text, source: result.source, synced: true, wordSynced: true, aligned: true, confidence: aligned.confidence };
@@ -2199,7 +2334,7 @@ function stopAsrStream() {
 function ensureAsrStream() {
   if (asrStreamState.child && !asrStreamState.child.killed) return asrStreamState.child;
   const candidate = pythonCommandCandidates()[0] || ['python', []];
-  const child = spawn(candidate[0], candidate[1].concat([asrScriptPath(), '--stream']), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(candidate[0], candidate[1].concat([asrScriptPath(), '--stream']), { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: Object.assign({}, process.env, { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }) });
   asrStreamState.child = child;
   asrStreamState.buffer = '';
   child.stdout.on('data', function (data) {
@@ -2232,7 +2367,7 @@ function requestAsrWindowNow(audioFile, start, end, language, prompt) {
   const child = ensureAsrStream();
   const id = ++asrStreamState.seq;
   return new Promise(function (resolve, reject) {
-    const timer = setTimeout(function () { asrStreamState.pending.delete(id); stopAsrStream(); reject(new Error('ASR window timeout')); }, 90000);
+    const timer = setTimeout(function () { asrStreamState.pending.delete(id); stopAsrStream(); reject(new Error('ASR window timeout')); }, 35000);
     asrStreamState.pending.set(id, { resolve: resolve, reject: reject, timer: timer });
     try {
       child.stdin.write(JSON.stringify({ id: id, audio: audioFile, start: start, end: end, language: language || 'auto', prompt: prompt || '' }) + String.fromCharCode(10));
@@ -2339,14 +2474,16 @@ async function fallbackStreamingSession(session) {
   session.fallbackTried = true;
   try {
     let enhanced = null;
-    stopAsrStream();
+    const earlyPartial = buildPartialEnhanced(session);
+    if (earlyPartial) sendStreamingPayload(session, { trackId: session.payload.trackId, text: earlyPartial.text, source: earlyPartial.source, partialText: true, coveredUntil: session.duration || 999, confidence: earlyPartial.confidence || 0 });
     if (session.result.text) enhanced = await alignExternalLyrics(session.payload, session.result);
     else {
       const audioFile = session.audioFile || await downloadAudioForAlignment(session.payload.token, session.payload.trackId);
-      const transcription = await runWhisperTranscription(audioFile, 'auto');
+      const transcription = await runWhisperTranscription(audioFile, 'auto', session.key);
       const text = buildWhisperLrc(transcription.words);
       if (text) enhanced = { text: text, source: 'whisper', synced: true, wordSynced: true, aligned: true, confidence: 1 };
     }
+    if (session.cancelled) return;
     if (!enhanced) throw new Error('alignment fallback empty');
     completedStreamingAlignments.set(session.key, enhanced);
     if (session.cacheKey) lyricsCache.set(session.cacheKey, enhanced);
@@ -2423,6 +2560,7 @@ async function runStreamingSession(session) {
 }
 function ensureStreamingSession(event, payload) {
   const key = String(payload.trackId);
+  cancelStaleFullAsr(key);
   if (completedStreamingAlignments.has(key)) return null;
   Array.from(streamingAlignmentSessions.values()).forEach(function (session) {
     if (session.key !== key) { session.cancelled = true; streamingAlignmentSessions.delete(session.key); }
@@ -2470,7 +2608,7 @@ function attachStreamingAlignment(event, payload, result, cacheKey) {
   else sendStreamingPartial(session, session.coveredUntil || 0);
 }
 ipcMain.handle('ym:lyrics:prime', async (event, payload) => {
-  if (payload && payload.trackId && (payload.token || String(payload.trackId).indexOf('sc:') === 0)) { latestLyricsTrackId = String(payload.trackId); ensureStreamingSession(event, payload); }
+  if (payload && payload.trackId && (payload.token || String(payload.trackId).indexOf('sc:') === 0)) { latestLyricsTrackId = String(payload.trackId); cancelStaleFullAsr(latestLyricsTrackId); ensureStreamingSession(event, payload); }
   return true;
 });
 ipcMain.on('ym:lyrics:position', function (event, payload) {
@@ -2504,6 +2642,7 @@ function withLyricsTimeout(promise, ms, fallback) {
 ipcMain.handle('ym:lyrics', async (event, payload) => {
   if (!payload || !payload.trackId || (!payload.token && String(payload.trackId).indexOf('sc:') !== 0)) throw new Error('Не указан трек');
   latestLyricsTrackId = String(payload.trackId);
+  cancelStaleFullAsr(latestLyricsTrackId);
   const cacheKey = [String(payload.trackId), String(payload.title || '').toLowerCase(), String(payload.artist || '').toLowerCase(), Math.round(Number(payload.duration) || 0)].join('|');
   if (lyricsCache.has(cacheKey)) {
     const cachedResult = lyricsCache.get(cacheKey);
