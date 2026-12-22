@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "revision": 4,
+  "updatedAt": "2026-12-22T12:53:12.962Z",
+  "plugins": [
+    {
+      "id": "gif-background",
+      "name": "Гифка на фоне",
+      "version": "1.0.2",
+      "sha256": "2b14278e84555cc56fdcf8e4d78d3f8162032f3e69ce152d864c3fefe1a634b9"
+    },
+    {
+      "id": "gif-background",
+      "name": "Гифка на фоне",
+      "version": "1.0.1",
+      "sha256": "d75367ec062763a1d542ab156400af4057c85d05c6bb913d7478498ef089d805"
+    },
+    {
+      "id": "gif-background",
+      "name": "Гифка на фоне",
+      "version": "1.0.0",
+      "sha256": "1c476a7d8fa943a4262a7cc2c8d2d12170cd9a8d2e2f55131194996907038b00"
+    },
+    {
+      "id": "flies-and-cockroaches",
+      "name": "Мухи и тараканы",
+      "version": "1.0.2",
+      "sha256": "e065bf6e75797a931654e621aa302f72bf95308f868b2c11eb81ead6c934125b"
+    },
+    {
+      "id": "flies-and-cockroaches",
+      "name": "Мухи и тараканы",
+      "version": "1.0.1",
+      "sha256": "c861e4c23f604ab6e9d99977ec373133d71f9de4c8ed9b1bdfbd10efbf5304fc"
+    },
+    {
+      "id": "hello-vibe",
+      "name": "Привет, Вайбик",
+      "version": "1.0.1",
+      "sha256": "976cf581151ec3ea5271176666a348d4e187392ff6f45ce9453be68653538fd6"
+    },
+    {
+      "id": "paper-interface",
+      "name": "Бумажный интерфейс",
+      "version": "1.0.0",
+      "sha256": "ba6ad3b8fa8d32502f342504568fbcc890ee695da4a40177415cc6a1f1db5c99"
+    }
+  ],
+  "revoked": []
+}
