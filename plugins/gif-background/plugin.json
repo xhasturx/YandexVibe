@@ -1,0 +1,17 @@
+{
+  "id": "gif-background",
+  "name": "Гифка на фоне",
+  "version": "1.0.2",
+  "description": "Добавляет раздел настроек «Гифка» и ставит выбранную GIF-картинку на фон окна текста над плеером и караоке.",
+  "author": "YandexVibe",
+  "apiVersion": 1,
+  "main": "index.js",
+  "style": "style.css",
+  "capabilities": ["settings", "lyrics-background", "karaoke-background"],
+  "settings": [
+    { "key": "enabled", "label": "Показывать гифку", "type": "boolean", "default": true },
+    { "key": "opacity", "label": "Непрозрачность гифки", "type": "range", "min": 10, "max": 100, "step": 1, "default": 55 },
+    { "key": "blur", "label": "Размытие гифки", "type": "range", "min": 0, "max": 24, "step": 1, "default": 0 },
+    { "key": "fit", "label": "Заполнение фона", "type": "select", "default": "cover", "options": [{ "value": "cover", "label": "Заполнить с обрезкой" }, { "value": "contain", "label": "Вписать целиком" }, { "value": "fill", "label": "Растянуть" }] }
+  ]
+}

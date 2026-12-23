@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "bootstrapVersion": 1,
   "electronVersion": "35.7.5",
   "bootstrapHash": "64305f7bfe53c09e7758ac4665ea0026569e9286d1a66aea5fd3407ee8e680dc",
   "full": {
-    "asset": "YandexVibe-1.2.0-windows-x64.exe",
-    "sha256": "a2746d91be2f73cb386e5d96a9928814f67a8d25243a5c62935c387668d588aa",
-    "size": 84277935
+    "asset": "YandexVibe-1.2.1-windows-x64.exe",
+    "sha256": "67a1da83864914d0501afe47c53ba85aad427cb63659f7811bd6ca4df053da1c",
+    "size": 84355387
   },
-  "generatedAt": "2026-12-20T22:57:29.162Z",
+  "generatedAt": "2026-12-23T21:38:32.156Z",
   "files": [
     {
       "path": "index.html",
@@ -20,14 +20,14 @@
     {
       "path": "styles.css",
       "asset": "update-styles.css",
-      "sha256": "f8cff660a599163a60d502a9381b11db9044682fa7d4d7d8a61b96513952d6de",
-      "size": 218445
+      "sha256": "c4a69c80131751fa2a2ba3818aefa843ffab600934fedf0cddd38356910c8339",
+      "size": 222340
     },
     {
       "path": "app.js",
       "asset": "update-app.js",
-      "sha256": "5ccdc9c943480dd2f6d2376f2f1001160ec2dc2c3bead24faa58e994e2a12b9c",
-      "size": 363773
+      "sha256": "aee3034ef752c8a2a92ea5e0c4b837c2aa629f8554d3b8321a6516a85a5934fe",
+      "size": 387238
     },
     {
       "path": "update-core.js",
@@ -38,20 +38,20 @@
     {
       "path": "app-main.js",
       "asset": "update-app-main.js",
-      "sha256": "2d3d98cbcd5d2855261ca513a4707b1e0057c5b4a21393419c62ed380aa54821",
-      "size": 146866
+      "sha256": "13b574c9418c752a94745ab83286ca1ff9f44f141ebc15b34449aac5f154a505",
+      "size": 147683
     },
     {
       "path": "plugin-core.js",
       "asset": "update-plugin-core.js",
-      "sha256": "545956edc6c8728c3d637c82f90b5b8d0a8f756d89652615e7e1f90a284cac0e",
-      "size": 29449
+      "sha256": "a73feec8cfc711e3fa6b4180beba2872357ba5eb5dc99f11d524de48a9924649",
+      "size": 51955
     },
     {
       "path": "preload.js",
       "asset": "update-preload.js",
-      "sha256": "eb1e1ee720dd2d00261eb7492d520133991d9a39ecb6a1b3887a49375f9d5ff2",
-      "size": 3360
+      "sha256": "1ccb2c0dd2476382a6df262eeeca2c96e2f20f678672fdbf987aad157cb8bc4b",
+      "size": 3582
     },
     {
       "path": "asr_align.py",

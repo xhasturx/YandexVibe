@@ -1051,7 +1051,7 @@ async function proxyStreamUrl(directUrl) {
   }
 }
 
-async function getDirectStreamUrl(token, trackId) {
+async function getDirectStreamUrl(token, trackId, quality) {
   if (!token || !trackId) {
     throw new Error('Не указан трек');
   }
@@ -1059,8 +1059,12 @@ async function getDirectStreamUrl(token, trackId) {
   if (!info.ok || !info.data || !Array.isArray(info.data.result) || !info.data.result.length) {
     throw new Error('Не удалось получить ссылку на аудиопоток');
   }
-  const variants = info.data.result.slice().sort((a, b) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0));
-  const chosen = variants.find((item) => item.codec === 'mp3') || variants[0];
+  const variants = info.data.result.slice().sort((a, b) => (a.bitrateInKbps || 0) - (b.bitrateInKbps || 0));
+  const mp3Variants = variants.filter((item) => item.codec === 'mp3');
+  const pool = mp3Variants.length ? mp3Variants : variants;
+  let chosen = pool[pool.length - 1];
+  if (quality === 'eco') chosen = pool[0];
+  else if (quality === 'balance') chosen = pool.reduce((best, item) => Math.abs((item.bitrateInKbps || 0) - 160) < Math.abs((best.bitrateInKbps || 0) - 160) ? item : best, pool[0]);
   const xmlResponse = await fetch(chosen.downloadInfoUrl, { signal: AbortSignal.timeout(15000) });
   const xml = await xmlResponse.text();
   const readTag = (name) => {
@@ -1154,7 +1158,7 @@ async function soundcloudCatalog(query) {
   tracks.sort(function (a, b) { return Number(b.progressive) - Number(a.progressive) || b.playbackCount - a.playbackCount; });
   return tracks.slice(0, 60);
 }
-async function soundcloudStreamUrls(trackId, permalink) {
+async function soundcloudStreamUrls(trackId, permalink, quality) {
   const id = String(trackId || '').replace(/^sc:/, '');
   let item = soundcloudTrackCache.get(id);
   if (!item && permalink) item = await soundcloudJson('/resolve', { url: permalink });
@@ -1162,7 +1166,10 @@ async function soundcloudStreamUrls(trackId, permalink) {
   const transcodings = item && item.media && Array.isArray(item.media.transcodings) ? item.media.transcodings.filter(function (entry) { const protocol = entry.format && entry.format.protocol; return protocol === 'progressive' || protocol === 'hls'; }) : [];
   transcodings.sort(function (a, b) {
     function score(entry) { const protocol = entry.format && entry.format.protocol ? entry.format.protocol : ''; const mime = entry.format && entry.format.mime_type ? entry.format.mime_type : ''; if (protocol === 'progressive') return 0; if (protocol === 'hls' && mime.indexOf('mp4') !== -1) return 1; if (protocol === 'hls') return 2; return 3; }
-    return score(a) - score(b) || String(b.quality || '').localeCompare(String(a.quality || ''));
+    const qualityRank = function (entry) { const value = String(entry.quality || '').toLowerCase(); return value.indexOf('hq') !== -1 || value.indexOf('high') !== -1 ? 2 : value.indexOf('sq') !== -1 || value.indexOf('low') !== -1 ? 0 : 1; };
+    if (quality === 'eco') return score(a) - score(b) || qualityRank(a) - qualityRank(b);
+    if (quality === 'balance') return score(a) - score(b) || Math.abs(qualityRank(a) - 1) - Math.abs(qualityRank(b) - 1);
+    return score(a) - score(b) || qualityRank(b) - qualityRank(a);
   });
   const urls = [];
   for (const transcoding of transcodings) {
@@ -1184,7 +1191,7 @@ ipcMain.handle('sc:catalog', async (event, payload) => soundcloudCatalog(payload
 ipcMain.handle('ym:stream', async (event, payload) => {
   if (!payload || !payload.trackId) throw new Error('Не указан трек');
   if (payload.source === 'soundcloud' || String(payload.trackId).indexOf('sc:') === 0) {
-    const directUrls = await soundcloudStreamUrls(payload.trackId, payload.permalink || '');
+    const directUrls = await soundcloudStreamUrls(payload.trackId, payload.permalink || '', payload.quality || 'good');
     const progressive = directUrls.find(function (url) { return url.indexOf('.m3u8') === -1; });
     if (progressive) {
       return proxyStreamUrl(progressive);
@@ -1199,7 +1206,7 @@ ipcMain.handle('ym:stream', async (event, payload) => {
     return 'http://127.0.0.1:' + port + '/cache?f=' + encodeURIComponent(path.basename(file));
   }
   if (!payload.token) throw new Error('Не указан трек');
-  return proxyStreamUrl(await getDirectStreamUrl(payload.token, payload.trackId));
+  return proxyStreamUrl(await getDirectStreamUrl(payload.token, payload.trackId, payload.quality || 'good'));
 });
 
 

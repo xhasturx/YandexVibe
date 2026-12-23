@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const https = require('https');
 
 const MAX_ARCHIVE_BYTES = 30 * 1024 * 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -293,11 +294,229 @@ function writeJsonAtomic(file, value) {
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), 'utf8');
   fs.renameSync(temporary, file);
 }
-function createPluginService(root, fallbackRoots) {
+// Доверенные плагины вносятся разработчиками YandexVibe. Нужны id и SHA256 точного содержимого.
+const TRUSTED_PLUGINS_URL = 'https://raw.githubusercontent.com/xhasturx/YandexVibe/main/trusted-plugins.json';
+const BUILTIN_TRUSTED_PLUGINS = {
+  schemaVersion: 1,
+  revision: 3,
+  updatedAt: '2026-12-21T23:47:07.288Z',
+  plugins: [
+    { id: 'gif-background', name: 'Гифка на фоне', version: '1.0.2', sha256: '2b14278e84555cc56fdcf8e4d78d3f8162032f3e69ce152d864c3fefe1a634b9' },
+    { id: 'gif-background', name: 'Гифка на фоне', version: '1.0.1', sha256: 'd75367ec062763a1d542ab156400af4057c85d05c6bb913d7478498ef089d805' },
+    { id: 'gif-background', name: 'Гифка на фоне', version: '1.0.0', sha256: '1c476a7d8fa943a4262a7cc2c8d2d12170cd9a8d2e2f55131194996907038b00' },
+    { id: 'flies-and-cockroaches', name: 'Мухи и тараканы', version: '1.0.2', sha256: 'e065bf6e75797a931654e621aa302f72bf95308f868b2c11eb81ead6c934125b' },
+    { id: 'flies-and-cockroaches', name: 'Мухи и тараканы', version: '1.0.1', sha256: 'c861e4c23f604ab6e9d99977ec373133d71f9de4c8ed9b1bdfbd10efbf5304fc' },
+    { id: 'hello-vibe', name: 'Привет, Вайбик', version: '1.0.1', sha256: '976cf581151ec3ea5271176666a348d4e187392ff6f45ce9453be68653538fd6' }
+  ],
+  revoked: []
+};
+const TRUSTED_PLUGINS = BUILTIN_TRUSTED_PLUGINS.plugins;
+function sanitizeTrustedEntries(value) {
+  if (!Array.isArray(value) || value.length > 1000) fail('Некорректный список доверенных плагинов.');
+  const result = [];
+  const seen = new Set();
+  value.forEach(function (entry) {
+    if (!isPlainObject(entry)) fail('Некорректный список доверенных плагинов.');
+    const id = cleanText(entry.id, 64, '').toLowerCase();
+    const sha256 = String(entry.sha256 || '').toLowerCase();
+    if (!PLUGIN_ID_PATTERN.test(id) || !/^[a-f0-9]{64}$/.test(sha256)) fail('Некорректный список доверенных плагинов.');
+    const key = id + '|' + sha256;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push({ id: id, sha256: sha256, name: cleanText(entry.name, 100, ''), version: cleanText(entry.version, 40, '') });
+  });
+  return result;
+}
+function validateTrustedPluginList(raw) {
+  if (!isPlainObject(raw) || raw.schemaVersion !== 1) fail('Некорректный список доверенных плагинов.');
+  const revision = Number(raw.revision);
+  if (!Number.isSafeInteger(revision) || revision < 1 || revision > 1000000000) fail('Некорректная ревизия доверенных плагинов.');
+  return {
+    schemaVersion: 1,
+    revision: revision,
+    updatedAt: cleanText(raw.updatedAt, 40, ''),
+    plugins: sanitizeTrustedEntries(raw.plugins),
+    revoked: sanitizeTrustedEntries(raw.revoked || [])
+  };
+}
+function normalizeTrustedState(value) {
+  if (Array.isArray(value)) return { schemaVersion: 1, revision: 0, updatedAt: '', plugins: sanitizeTrustedEntries(value), revoked: [] };
+  if (isPlainObject(value) && Number(value.revision) === 0) return { schemaVersion: 1, revision: 0, updatedAt: cleanText(value.updatedAt, 40, ''), plugins: sanitizeTrustedEntries(value.plugins), revoked: sanitizeTrustedEntries(value.revoked || []) };
+  return validateTrustedPluginList(value);
+}
+function fetchTrustedPluginsText() {
+  return new Promise(function (resolve, reject) {
+    const request = https.get(TRUSTED_PLUGINS_URL, { headers: { Accept: 'application/json', 'User-Agent': 'YandexVibe trusted plugins' } }, function (response) {
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error('GitHub вернул ошибку ' + response.statusCode + ' при обновлении доверенных плагинов.'));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      response.on('data', function (chunk) {
+        total += chunk.length;
+        if (total > 512 * 1024) { request.destroy(new Error('Список доверенных плагинов слишком большой.')); return; }
+        chunks.push(chunk);
+      });
+      response.on('end', function () { resolve(Buffer.concat(chunks).toString('utf8')); });
+      response.on('error', reject);
+    });
+    request.setTimeout(5000, function () { request.destroy(new Error('Обновление доверенных плагинов заняло слишком много времени.')); });
+    request.on('error', reject);
+  });
+}
+const PLUGIN_EXECUTABLE_EXTENSIONS = new Set(['.exe', '.dll', '.bat', '.cmd', '.ps1', '.vbs', '.scr', '.msi', '.jar', '.node', '.com', '.pif']);
+function pluginContentHash(entries) {
+  const hash = crypto.createHash('sha256');
+  entries.forEach(function (entry) {
+    hash.update(entry[0]);
+    hash.update(String.fromCharCode(0));
+    hash.update(String(entry[1].length));
+    hash.update(String.fromCharCode(0));
+    hash.update(entry[1]);
+  });
+  return hash.digest('hex');
+}
+function analyzePluginSecurity(files, manifest) {
+  let entries = [];
+  if (files instanceof Map) entries = Array.from(files.entries());
+  else if (Array.isArray(files)) entries = files.slice();
+  else if (isPlainObject(files)) entries = Object.entries(files);
+  entries = entries.map(function (entry) {
+    return [String(entry[0]), Buffer.isBuffer(entry[1]) ? entry[1] : Buffer.from(String(entry[1] || ''), 'utf8')];
+  }).sort(function (a, b) { return a[0].localeCompare(b[0]); });
+  const findings = [];
+  const seen = new Set();
+  function add(severity, code, title, detail, file, text, index) {
+    const key = code + '|' + file;
+    if (seen.has(key)) return;
+    seen.add(key);
+    let line = null;
+    if (typeof text === 'string' && Number.isInteger(index) && index >= 0) line = text.slice(0, index).split('\n').length;
+    findings.push({ severity: severity, code: code, title: title, detail: detail, file: file || '', line: line });
+  }
+  entries.forEach(function (entry) {
+    const file = entry[0];
+    const ext = path.posix.extname(file).toLowerCase();
+    if (PLUGIN_EXECUTABLE_EXTENSIONS.has(ext)) {
+      add('critical', 'executable-file', 'Исполняемый файл внутри плагина', 'Плагин содержит файл, который может запускать отдельный код вне интерфейса YandexVibe.', file, '', -1);
+      return;
+    }
+    if (['.js', '.css', '.html', '.htm', '.svg'].indexOf(ext) === -1) return;
+    const rawText = entry[1].toString('utf8').slice(0, 4 * 1024 * 1024);
+    const text = rawText.replace(/\\u([0-9a-f]{4})/gi, function (match, code) { return String.fromCharCode(parseInt(code, 16)); }).replace(/\\x([0-9a-f]{2})/gi, function (match, code) { return String.fromCharCode(parseInt(code, 16)); }).replace(/['"`]\s*\+\s*['"`]/g, '');
+    function find(pattern) { const match = pattern.exec(text); return match ? match.index : -1; }
+    const urls = (text.match(/https?:\/\/[^\s'" )<]+/gi) || []).filter(function (url) {
+      return !/^https?:\/\/(localhost|127\.0\.0\.1|www\.w3\.org)([:\/]|$)/i.test(url);
+    });
+    const auth = find(/loadAuth|saveAuth|clearAuth|desktopAPI|ym:auth|ym:request|oauth|authorization|access[_-]?token|refresh[_-]?token|session[_-]?token|document\.cookie|yandex[^\n]{0,40}(token|auth|account)|token[^\n]{0,40}yandex/i);
+    const password = find(/password|passwd|парол/i);
+    const storage = find(/localStorage|sessionStorage|indexedDB|document\.cookie/i);
+    const network = find(/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|sendBeacon|axios\s*\(|\$\.ajax|new\s+Image\s*\(/i);
+    const dynamic = find(/\beval\s*\(|new\s+Function\s*\(|setTimeout\s*\(\s*['"]|setInterval\s*\(\s*['"]|Worker\s*\(|SharedWorker\s*\(|importScripts\s*\(|\bimport\s*\(|createElement\s*\(\s*['"]script['"]/i);
+    const nodeAccess = find(/\brequire\s*\(|\bprocess\s*\.|child_process|ipcRenderer|\belectron\b|__dirname|__filename|\bfs\s*\./i);
+    const destructive = find(/rmSync|rmdirSync|unlinkSync|Remove-Item|powershell|cmd\.exe|shutdown(?:\.exe)?|reg\s+add/i);
+    const keyboard = find(/addEventListener\s*\(\s*['"](?:keydown|keyup|keypress)['"]/i);
+    const clipboard = find(/navigator\.clipboard\.readText|clipboard\.read\s*\(/i);
+    const miner = find(/coinhive|cryptonight|crypto[- ]?miner|startMining/i);
+    const decode = find(/\batob\s*\(|String\.fromCharCode|unescape\s*\(/i);
+    const hexCount = text.split(String.fromCharCode(92) + 'x').length - 1;
+    const obfuscated = hexCount >= 12 || /[A-Za-z0-9+/]{180,}={0,2}/.test(text) || /_0x[0-9a-f]{4,}/i.test(text);
+    if ((auth >= 0 || password >= 0) && network >= 0) add('critical', 'account-stealer', 'Похоже на стиллер аккаунта или токена', 'Код обращается к данным авторизации и одновременно работает с сетью. Так может выглядеть кража аккаунта Яндекса, токена или пароля.', file, text, network);
+    else if (storage >= 0 && network >= 0) add('critical', 'data-exfiltration', 'Похоже на отправку локальных данных наружу', 'Код читает локальное хранилище или cookie и одновременно работает с сетью.', file, text, network);
+    else if (auth >= 0) add('high', 'account-token-access', 'Доступ к аккаунту или токену', 'Код обращается к авторизации, токену, cookie или аккаунту Яндекса.', file, text, auth);
+    else if (password >= 0) add('medium', 'password-reference', 'Работа с паролем', 'В коде есть обращение к паролю или полю ввода пароля.', file, text, password);
+    if (network >= 0 && urls.length) add('high', 'external-network', 'Соединение с внешним сервером', 'Плагин обращается к внешнему адресу ' + urls[0].slice(0, 120) + '.', file, text, network);
+    else if (network >= 0) add('medium', 'network-access', 'Сетевые запросы', 'Плагин может отправлять и получать данные по сети.', file, text, network);
+    else if (urls.length && ext === '.css') add('medium', 'remote-resource', 'Внешний ресурс в стилях', 'Стили загружают внешний ресурс с адреса ' + urls[0].slice(0, 120) + '.', file, text, text.indexOf(urls[0]));
+    else if (urls.length) add('low', 'external-link', 'Внешняя ссылка', 'В коде есть внешний адрес ' + urls[0].slice(0, 120) + '.', file, text, text.indexOf(urls[0]));
+    if (dynamic >= 0 && (network >= 0 || decode >= 0)) add('critical', 'dynamic-remote-code', 'Загрузка или распаковка чужого кода', 'Плагин может выполнять код, полученный по сети или спрятанный в закодированном виде.', file, text, dynamic);
+    else if (dynamic >= 0) add('high', 'dynamic-code', 'Выполнение динамического кода', 'Плагин использует eval, Function, динамический импорт или похожую возможность.', file, text, dynamic);
+    if (destructive >= 0) add('critical', 'destructive-actions', 'Опасные действия с системой', 'В коде есть признаки удаления файлов, запуска командной оболочки или выключения компьютера.', file, text, destructive);
+    else if (nodeAccess >= 0) add('high', 'node-electron-access', 'Доступ к Node.js или Electron', 'Плагин пытается получить возможности, которые не нужны обычному плагину интерфейса.', file, text, nodeAccess);
+    if (keyboard >= 0 && network >= 0) add('critical', 'keylogger', 'Похоже на кейлоггер', 'Плагин слушает нажатия клавиш и одновременно работает с сетью.', file, text, keyboard);
+    else if (keyboard >= 0) add('medium', 'keyboard-tracking', 'Отслеживание клавиш', 'Плагин слушает нажатия клавиш. Это может быть горячая клавиша, а может быть сбор вводимого текста.', file, text, keyboard);
+    if (clipboard >= 0 && network >= 0) add('critical', 'clipboard-stealer', 'Похоже на кражу буфера обмена', 'Плагин читает буфер обмена и одновременно работает с сетью.', file, text, clipboard);
+    else if (clipboard >= 0) add('high', 'clipboard-access', 'Чтение буфера обмена', 'Плагин может читать текст, который пользователь скопировал.', file, text, clipboard);
+    if (miner >= 0) add('critical', 'crypto-miner', 'Похоже на криптомайнер', 'В коде есть признаки майнинга криптовалюты.', file, text, miner);
+    if (obfuscated) add('medium', 'obfuscated-code', 'Запутанный или спрятанный код', 'В плагине много закодированных данных или признаков обфускации, поэтому его поведение трудно проверить.', file, text, 0);
+    else if (decode >= 0) add('medium', 'encoded-data', 'Закодированные данные', 'Плагин распаковывает закодированные данные во время работы.', file, text, decode);
+    if (ext === '.svg' && /<script|onload\s*=|href\s*=\s*['"]https?:/i.test(text)) add('high', 'active-svg', 'Активный SVG-файл', 'SVG содержит скрипт, обработчик загрузки или внешнюю ссылку.', file, text, 0);
+    if (ext === '.css' && /expression\s*\(|javascript\s*:/i.test(text)) add('high', 'active-css', 'Активный CSS', 'Стили содержат исполняемые конструкции.', file, text, 0);
+  });
+  const weights = { critical: 45, high: 25, medium: 12, low: 5 };
+  const score = Math.min(100, findings.reduce(function (sum, finding) { return sum + (weights[finding.severity] || 0); }, 0));
+  const dangerous = findings.some(function (finding) { return finding.severity === 'critical'; }) || score >= 60;
+  const suspicious = !dangerous && (score >= 20 || findings.some(function (finding) { return finding.severity === 'high'; }));
+  findings.sort(function (a, b) { return (weights[b.severity] - weights[a.severity]) || a.file.localeCompare(b.file); });
+  return {
+    hash: pluginContentHash(entries),
+    score: score,
+    risk: dangerous ? 'dangerous' : suspicious ? 'suspicious' : 'safe',
+    dangerous: dangerous,
+    suspicious: suspicious,
+    findings: findings,
+    summary: dangerous ? 'Статический анализ нашёл опасные признаки.' : suspicious ? 'Статический анализ нашёл подозрительные признаки.' : 'Статический анализ не нашёл явных опасных признаков.'
+  };
+}
+function isTrustedPlugin(id, hash, trustedPlugins) {
+  const state = trustedPlugins === undefined ? BUILTIN_TRUSTED_PLUGINS : normalizeTrustedState(trustedPlugins);
+  const normalizedHash = String(hash || '').toLowerCase();
+  if (state.revoked.some(function (entry) { return entry.id === id && entry.sha256 === normalizedHash; })) return false;
+  return state.plugins.some(function (entry) { return entry.id === id && entry.sha256 === normalizedHash; });
+}
+function createPluginService(root, fallbackRoots, options) {
   let activeRoot = root;
   let installedRoot = path.join(activeRoot, 'installed');
   let registryPath = path.join(activeRoot, 'registry.json');
   let storageReady = false;
+  let trustedState = options && options.trustedPlugins ? normalizeTrustedState(options.trustedPlugins) : validateTrustedPluginList(BUILTIN_TRUSTED_PLUGINS);
+  let trustedSource = options && options.trustedPlugins ? 'custom' : 'built-in';
+  let trustedCacheLoaded = false;
+  let lastTrustedRefreshAttempt = 0;
+  let trustedRefreshPromise = null;
+  let lastTrustedRefreshError = '';
+  function trustedCachePath() { return path.join(activeRoot, 'trusted-plugins-cache.json'); }
+  function loadCachedTrustedPlugins() {
+    if (trustedCacheLoaded || (options && options.trustedPlugins)) return;
+    trustedCacheLoaded = true;
+    try {
+      ensureStorage();
+      const cached = validateTrustedPluginList(readJsonFile(trustedCachePath()));
+      if (cached.revision >= trustedState.revision) { trustedState = cached; trustedSource = 'cache'; }
+    } catch (error) {}
+  }
+  function getTrustedPluginsStatus() {
+    loadCachedTrustedPlugins();
+    return { revision: trustedState.revision, source: trustedSource, count: trustedState.plugins.length, revokedCount: trustedState.revoked.length, updatedAt: trustedState.updatedAt, lastRefreshError: lastTrustedRefreshError, url: TRUSTED_PLUGINS_URL };
+  }
+  async function refreshTrustedPlugins(force) {
+    loadCachedTrustedPlugins();
+    if ((options && options.trustedPlugins) || (options && options.disableTrustedRefresh)) return getTrustedPluginsStatus();
+    const now = Date.now();
+    if (!force && now - lastTrustedRefreshAttempt < 60000) return getTrustedPluginsStatus();
+    if (trustedRefreshPromise) return trustedRefreshPromise;
+    lastTrustedRefreshAttempt = now;
+    trustedRefreshPromise = (async function () {
+      try {
+        const body = options && options.trustedPluginsFetcher ? await options.trustedPluginsFetcher(TRUSTED_PLUGINS_URL) : await fetchTrustedPluginsText();
+        const next = validateTrustedPluginList(typeof body === 'string' ? JSON.parse(body) : body);
+        if (next.revision < trustedState.revision) throw new Error('GitHub вернул старую ревизию доверенных плагинов.');
+        trustedState = next;
+        trustedSource = 'remote';
+        lastTrustedRefreshError = '';
+        ensureStorage();
+        writeJsonAtomic(trustedCachePath(), next);
+      } catch (error) {
+        lastTrustedRefreshError = error && error.message ? error.message : 'Не удалось обновить доверенные плагины.';
+      } finally {
+        trustedRefreshPromise = null;
+      }
+      return getTrustedPluginsStatus();
+    })();
+    return trustedRefreshPromise;
+  }
   function probeRoot(candidate) {
     let probeDir = '';
     try {
@@ -371,8 +590,11 @@ function createPluginService(root, fallbackRoots) {
   function readRegistry() {
     ensureStorage();
     const parsed = readJsonFile(registryPath);
-    if (!isPlainObject(parsed) || !isPlainObject(parsed.plugins)) return { plugins: {} };
-    return parsed;
+    if (!isPlainObject(parsed)) return { plugins: {}, securityCheckDisabled: false };
+    return {
+      plugins: isPlainObject(parsed.plugins) ? parsed.plugins : {},
+      securityCheckDisabled: parsed.securityCheckDisabled === true
+    };
   }
   function writeRegistry(registry) {
     ensureStorage();
@@ -405,12 +627,37 @@ function createPluginService(root, fallbackRoots) {
     return 'data:' + mime + ';base64,' + fs.readFileSync(file).toString('base64');
   }
   function summary(id, registry) {
+    loadCachedTrustedPlugins();
     const installed = readManifest(id);
     const manifest = installed.manifest;
     const state = isPlainObject(registry.plugins[id]) ? registry.plugins[id] : {};
-    const enabled = state.enabled !== false;
+    const installedFiles = new Map();
+    installed.fileNames.forEach(function (relative) {
+      installedFiles.set(relative, fs.readFileSync(path.join(installed.directory, relative)));
+    });
+    const analysis = analyzePluginSecurity(installedFiles, manifest);
+    const trusted = isTrustedPlugin(manifest.id, analysis.hash, trustedState);
+    const checkDisabled = registry.securityCheckDisabled === true;
+    const blocked = !checkDisabled && !trusted;
+    const requestedEnabled = state.enabled !== false;
+    const enabled = requestedEnabled && !blocked;
+    const blockReasons = [];
+    if (blocked) {
+      blockReasons.push('Плагин не входит в список доверенных плагинов YandexVibe.');
+      if (analysis.dangerous) blockReasons.push('Статический анализ нашёл опасные признаки в коде плагина.');
+      else if (analysis.suspicious) blockReasons.push('Статический анализ нашёл подозрительные признаки в коде плагина.');
+      else blockReasons.push('Статический анализ не нашёл явных опасных признаков, но недоверенный плагин всё равно не включается при включённой проверке.');
+    }
     const result = Object.assign({}, manifest, {
       enabled: enabled,
+      requestedEnabled: requestedEnabled,
+      blocked: blocked,
+      security: Object.assign({}, analysis, {
+        trusted: trusted,
+        checkEnabled: !checkDisabled,
+        blocked: blocked,
+        blockReasons: blockReasons
+      }),
       settings: mergeSettings(manifest.settingsSchema, state.settings),
       installedAt: state.installedAt || null,
       updatedAt: state.updatedAt || null,
@@ -449,7 +696,7 @@ function createPluginService(root, fallbackRoots) {
           return {
             id: id, name: id, version: '', description: '', author: '', homepage: '', apiVersion: 1,
             main: '', style: '', icon: '', capabilities: [], settingsSchema: [], enabled: false,
-            settings: {}, installedAt: null, updatedAt: null, code: '', css: '', assets: {}, iconDataUrl: '',
+            settings: {}, installedAt: null, updatedAt: null, code: '', css: '', assets: {}, iconDataUrl: '', requestedEnabled: false, blocked: true, security: null,
             error: error && error.message ? error.message : 'Плагин повреждён.'
           };
         }
@@ -490,9 +737,12 @@ function createPluginService(root, fallbackRoots) {
       if (fs.existsSync(backup) && !fs.existsSync(target)) fs.renameSync(backup, target);
       throw error;
     }
+    const analysis = analyzePluginSecurity(files, manifest);
+    const trusted = isTrustedPlugin(manifest.id, analysis.hash, trustedState);
+    const blocked = registry.securityCheckDisabled !== true && !trusted;
     const now = new Date().toISOString();
     registry.plugins[manifest.id] = {
-      enabled: previous ? previous.enabled !== false : true,
+      enabled: blocked ? false : previous ? previous.enabled !== false : true,
       settings: mergeSettings(manifest.settingsSchema, previous && previous.settings),
       installedAt: previous && previous.installedAt ? previous.installedAt : now,
       updatedAt: now
@@ -505,6 +755,10 @@ function createPluginService(root, fallbackRoots) {
     if (!fs.existsSync(pluginDir(id))) fail('Плагин не найден.');
     const registry = readRegistry();
     const previous = isPlainObject(registry.plugins[id]) ? registry.plugins[id] : {};
+    if (enabled) {
+      const current = summary(id, registry);
+      if (current.blocked) fail('Плагин заблокирован проверкой безопасности. ' + current.security.blockReasons.join(' '));
+    }
     registry.plugins[id] = Object.assign({}, previous, { enabled: Boolean(enabled), updatedAt: new Date().toISOString() });
     writeRegistry(registry);
     return summary(id, registry);
@@ -530,11 +784,24 @@ function createPluginService(root, fallbackRoots) {
     writeRegistry(registry);
     return summary(id, registry);
   }
+  function getSecuritySettings() {
+    ensureStorage();
+    const registry = readRegistry();
+    const disabled = registry.securityCheckDisabled === true;
+    return { checkEnabled: !disabled, disableCheck: disabled, trusted: getTrustedPluginsStatus() };
+  }
+  function setSecurityCheckDisabled(disabled) {
+    ensureStorage();
+    const registry = readRegistry();
+    registry.securityCheckDisabled = Boolean(disabled);
+    writeRegistry(registry);
+    return getSecuritySettings();
+  }
   function rootPath() {
     ensureStorage();
     return activeRoot;
   }
-  return { list: list, installArchive: installArchive, setEnabled: setEnabled, remove: remove, saveSettings: saveSettings, rootPath: rootPath };
+  return { list: list, installArchive: installArchive, setEnabled: setEnabled, remove: remove, saveSettings: saveSettings, getSecuritySettings: getSecuritySettings, setSecurityCheckDisabled: setSecurityCheckDisabled, refreshTrustedPlugins: refreshTrustedPlugins, getTrustedPluginsStatus: getTrustedPluginsStatus, rootPath: rootPath };
 }
 function registerPluginHandlers(options) {
   const userData = options.app.getPath('userData');
@@ -551,13 +818,17 @@ function registerPluginHandlers(options) {
   fallbackRoots.push(path.join(__dirname, '.yv-cache', 'plugins'));
   fallbackRoots.push(path.join(process.cwd(), '.yv-cache', 'plugins'));
   const service = createPluginService(path.join(userData, 'plugins'), fallbackRoots);
-  options.ipcMain.handle('ym:plugins:list', async function () { return service.list(); });
+  options.ipcMain.handle('ym:plugins:list', async function () { await service.refreshTrustedPlugins(false); return service.list(); });
+  options.ipcMain.handle('ym:plugins:security:get', async function () { await service.refreshTrustedPlugins(false); return service.getSecuritySettings(); });
+  options.ipcMain.handle('ym:plugins:security:set-disabled', async function (event, payload) { return service.setSecurityCheckDisabled(Boolean(payload && payload.disabled)); });
   options.ipcMain.handle('ym:plugins:install', async function (event, payload) {
+    await service.refreshTrustedPlugins(false);
     const data = payload && typeof payload.dataBase64 === 'string' ? payload.dataBase64 : '';
     if (!data || data.length > Math.ceil(MAX_ARCHIVE_BYTES * 4 / 3) + 8) fail('Архив плагина пустой или слишком большой.');
     return service.installArchive(Buffer.from(data, 'base64'), payload && payload.name);
   });
   options.ipcMain.handle('ym:plugins:set-enabled', async function (event, payload) {
+    await service.refreshTrustedPlugins(false);
     return service.setEnabled(payload && payload.id, payload && payload.enabled);
   });
   options.ipcMain.handle('ym:plugins:remove', async function (event, payload) {
@@ -574,6 +845,9 @@ function registerPluginHandlers(options) {
     }
     return folder;
   });
+  service.refreshTrustedPlugins(true).catch(function () {});
+  const trustedTimer = setInterval(function () { service.refreshTrustedPlugins(true).catch(function () {}); }, 6 * 60 * 60 * 1000);
+  if (trustedTimer.unref) trustedTimer.unref();
   return service;
 }
 
@@ -582,6 +856,12 @@ module.exports = {
   parseZip: parseZip,
   crc32: crc32,
   validateManifest: validateManifest,
+  analyzePluginSecurity: analyzePluginSecurity,
+  isTrustedPlugin: isTrustedPlugin,
+  TRUSTED_PLUGINS: TRUSTED_PLUGINS,
+  BUILTIN_TRUSTED_PLUGINS: BUILTIN_TRUSTED_PLUGINS,
+  TRUSTED_PLUGINS_URL: TRUSTED_PLUGINS_URL,
+  validateTrustedPluginList: validateTrustedPluginList,
   registerPluginHandlers: registerPluginHandlers
 };
 

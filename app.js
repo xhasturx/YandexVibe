@@ -55,6 +55,16 @@ const audio = new Audio();
 audio.crossOrigin = 'anonymous';
 audio.preload = 'auto';
 audio.volume = 0.7;
+const AUDIO_QUALITIES = {
+  eco: { label: 'Энергосбережение', short: 'ЭКО', description: 'Минимальный поток и минимальный расход интернета.' },
+  balance: { label: 'Баланс', short: 'СРЕД', description: 'Средний поток для стабильного прослушивания.' },
+  good: { label: 'Хорошее', short: 'HQ', description: 'Оригинальный поток без дополнительной обработки.' },
+  premium: { label: 'Превосходная', short: '8D', description: 'Оригинальный поток, сохранённая стереобаза и мягкий объёмный 8D эффект перед слушателем.' }
+};
+const AUDIO_QUALITY_ORDER = ['eco', 'balance', 'good', 'premium'];
+function normalizeAudioQuality(value) { return AUDIO_QUALITIES[value] ? value : 'good'; }
+let audioQuality = 'good';
+try { audioQuality = normalizeAudioQuality(localStorage.getItem('yandexVibeAudioQuality')); } catch (error) {}
 const LYRICS_SYNC_LEAD_SECONDS = 0.045;
 function lyricsSyncTime() {
   if (audio.paused || audio.ended) return Math.max(0, audio.currentTime || 0);
@@ -712,6 +722,18 @@ let eqAnalyser = null;
 let eqGain = null;
 let eqGraphReady = false;
 let eqFreqData = null;
+let qualityBass = null;
+let qualityPresence = null;
+let qualityDryGain = null;
+let qualityWetGain = null;
+let qualityReverbGain = null;
+let qualityPanner = null;
+let qualityReverb = null;
+let qualityCompressor = null;
+let qualityMotionTimer = 0;
+let qualitySplitter = null;
+let qualityMerger = null;
+let qualityWidthGains = [];
 let currentVolume = 0.7;
 const eqPanel = document.getElementById('eqPanel');
 const eqBtn = document.getElementById('eqBtn');
@@ -744,6 +766,213 @@ function applyEqState(realtime) {
   }
   applyVolume();
 }
+function setupAudioQualityGraph() {
+  qualityBass = audioContext.createBiquadFilter();
+  qualityBass.type = 'lowshelf';
+  qualityBass.frequency.value = 180;
+  qualityPresence = audioContext.createBiquadFilter();
+  qualityPresence.type = 'highshelf';
+  qualityPresence.frequency.value = 6800;
+  qualityDryGain = audioContext.createGain();
+  qualityWetGain = audioContext.createGain();
+  qualityReverbGain = audioContext.createGain();
+  qualityPanner = audioContext.createPanner();
+  qualityPanner.panningModel = 'HRTF';
+  qualityPanner.distanceModel = 'inverse';
+  qualityPanner.refDistance = 1;
+  qualityPanner.maxDistance = 10000;
+  qualityPanner.rolloffFactor = 0.10;
+  qualityReverb = audioContext.createConvolver();
+  const impulseLength = Math.floor(audioContext.sampleRate * 0.95);
+  const impulse = audioContext.createBuffer(2, impulseLength, audioContext.sampleRate);
+  for (let channel = 0; channel < 2; channel++) {
+    const data = impulse.getChannelData(channel);
+    for (let i = 0; i < impulseLength; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / impulseLength, 3.8);
+  }
+  qualityReverb.buffer = impulse;
+  qualityCompressor = audioContext.createDynamicsCompressor();
+  qualityCompressor.attack.value = 0.004;
+  qualityCompressor.release.value = 0.22;
+  eqAnalyser.connect(qualityBass);
+  qualityBass.connect(qualityPresence);
+  qualityPresence.connect(qualityDryGain);
+  qualityDryGain.connect(qualityCompressor);
+  qualityPresence.connect(qualityPanner);
+  qualityPanner.connect(qualityWetGain);
+  qualityWetGain.connect(qualityCompressor);
+  qualityPresence.connect(qualityReverb);
+  qualityReverb.connect(qualityReverbGain);
+  qualityReverbGain.connect(qualityCompressor);
+  qualityCompressor.connect(eqGain);
+  qualitySplitter = audioContext.createChannelSplitter(2);
+  qualityMerger = audioContext.createChannelMerger(2);
+  qualityWidthGains = [0, 1, 2, 3].map(function () { const gain = audioContext.createGain(); gain.gain.value = 0; return gain; });
+  qualityPresence.connect(qualitySplitter);
+  qualitySplitter.connect(qualityWidthGains[0], 0);
+  qualityWidthGains[0].connect(qualityMerger, 0, 0);
+  qualitySplitter.connect(qualityWidthGains[1], 1);
+  qualityWidthGains[1].connect(qualityMerger, 0, 0);
+  qualitySplitter.connect(qualityWidthGains[2], 0);
+  qualityWidthGains[2].connect(qualityMerger, 0, 1);
+  qualitySplitter.connect(qualityWidthGains[3], 1);
+  qualityWidthGains[3].connect(qualityMerger, 0, 1);
+  qualityMerger.connect(qualityCompressor);
+  applyAudioQualitySpatial();
+}
+function updateAudioQualityMotion() {
+  if (!qualityPanner || !audioContext) return;
+  const angle = (audio.currentTime || 0) * 0.22;
+  const x = Math.sin(angle) * 0.65;
+  const z = -1.35 + Math.cos(angle) * 0.18;
+  if (qualityPanner.positionX) {
+    qualityPanner.positionX.setTargetAtTime(x, audioContext.currentTime, 0.06);
+    qualityPanner.positionY.setTargetAtTime(0, audioContext.currentTime, 0.06);
+    qualityPanner.positionZ.setTargetAtTime(z, audioContext.currentTime, 0.06);
+  } else if (qualityPanner.setPosition) qualityPanner.setPosition(x, 0, z);
+}
+function applyAudioQualitySpatial() {
+  if (!audioContext || !qualityDryGain) return;
+  const premium = audioQuality === 'premium';
+  const now = audioContext.currentTime;
+  const set = function (param, value) { param.cancelScheduledValues(now); param.setTargetAtTime(value, now, 0.08); };
+  set(qualityDryGain.gain, premium ? 0.96 : 1);
+  set(qualityWetGain.gain, premium ? 0.16 : 0);
+  set(qualityReverbGain.gain, premium ? 0.025 : 0);
+  set(qualityPresence.gain, premium ? 1.1 : 0);
+  set(qualityBass.gain, premium ? 0.6 : 0);
+  const width = premium ? 0.10 : 0;
+  qualityWidthGains.forEach(function (gain, index) { set(gain.gain, index === 1 || index === 2 ? -width : width); });
+  qualityCompressor.threshold.value = premium ? -12 : 0;
+  qualityCompressor.knee.value = premium ? 24 : 0;
+  qualityCompressor.ratio.value = premium ? 2 : 1;
+  if (premium && !qualityMotionTimer) qualityMotionTimer = setInterval(updateAudioQualityMotion, 50);
+  if (!premium && qualityMotionTimer) { clearInterval(qualityMotionTimer); qualityMotionTimer = 0; }
+  updateAudioQualityMotion();
+}
+function audioQualityStreamTier(value) { return value === 'premium' ? 'good' : value; }
+async function reloadCurrentTrackForAudioQuality() {
+  const track = queue[current];
+  if (!track || !audio.src || loadedAudioTrackId !== String(track.id) || !window.desktopAPI) return;
+  const position = audio.currentTime || 0;
+  const wasPlaying = !audio.paused && !audio.ended;
+  accountStatus.textContent = 'переключаю качество звука';
+  const url = await withTimeout(window.desktopAPI.getStreamUrl(token(), track, audioQuality), track.source === 'soundcloud' ? 90000 : 10000);
+  if (queue[current] !== track) return;
+  const ready = new Promise(function (resolve) { let done = false; const finish = function () { if (!done) { done = true; resolve(); } }; audio.addEventListener('loadedmetadata', finish, { once: true }); setTimeout(finish, 8000); });
+  audio.src = url;
+  loadedAudioTrackId = String(track.id);
+  await ready;
+  try { audio.currentTime = Math.min(position, isFinite(audio.duration) && audio.duration > 0 ? audio.duration : position); } catch (error) {}
+  ensureAudioGraph();
+  applyAudioQualitySpatial();
+  if (wasPlaying) await audio.play();
+  setPlaying(wasPlaying);
+}
+async function setAudioQuality(next) {
+  const value = normalizeAudioQuality(next);
+  const previous = audioQuality;
+  audioQuality = value;
+  try { localStorage.setItem('yandexVibeAudioQuality', value); } catch (error) {}
+  syncAudioQualityUi();
+  applyAudioQualitySpatial();
+  if (audioQualityStreamTier(previous) !== audioQualityStreamTier(value)) {
+    try { await reloadCurrentTrackForAudioQuality(); } catch (error) { accountStatus.textContent = 'Качество сохранено и применится со следующего трека'; return; }
+  }
+  accountStatus.textContent = 'Качество звука ' + AUDIO_QUALITIES[value].label;
+}
+function syncAudioQualityUi() {
+  const button = document.getElementById('audioQualityBtn');
+  const panel = document.getElementById('audioQualityPanel');
+  if (button) {
+    button.querySelector('span').textContent = AUDIO_QUALITIES[audioQuality].short;
+    button.title = 'Качество звука ' + AUDIO_QUALITIES[audioQuality].label;
+    button.setAttribute('aria-label', button.title);
+    button.classList.toggle('premium', audioQuality === 'premium');
+    button.classList.toggle('on', audioQuality !== 'good');
+  }
+  if (panel) panel.querySelectorAll('[data-audio-quality]').forEach(function (option) { const active = option.dataset.audioQuality === audioQuality; option.classList.toggle('active', active); option.setAttribute('aria-pressed', String(active)); });
+}
+function createAudioQualityUi() {
+  const volume = document.querySelector('.volume');
+  if (!volume || document.getElementById('audioQualityBtn')) return;
+  const style = document.createElement('style');
+  style.id = 'audioQualityStyles';
+  style.textContent = [
+    '.volume { gap: 8px; }',
+    '.volume input { max-width: 104px; }',
+    '.aq-btn { min-width: 50px; height: 36px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--muted); font-size: 11px; font-weight: 900; letter-spacing: .06em; display: inline-flex; align-items: center; justify-content: center; }',
+    '.aq-btn:hover { color: #fff; background: rgba(255,255,255,.12); transform: translateY(-1px); }',
+    '.aq-btn.premium { background: linear-gradient(135deg, var(--accent-hover), var(--accent)); border-color: transparent; color: #17172b; box-shadow: 0 8px 24px rgba(255,204,0,.28); }',
+    'body[data-theme=sync] .aq-btn.premium { color: #fff; box-shadow: 0 8px 24px rgba(230,33,23,.34); }',
+    '.aq-panel { position: fixed; left: 0; bottom: 116px; width: 318px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 22px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,.08); opacity: 0; transform: translateY(8px) scale(.98); pointer-events: none; transition: opacity .2s ease, transform .24s var(--spring); z-index: 90; text-align: left; }',
+    '.aq-panel.open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }',
+    '.aq-panel h3 { margin: 0; font-size: 16px; letter-spacing: -.02em; }',
+    '.aq-panel p { margin: 5px 0 13px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }',
+    '.aq-options { display: grid; gap: 8px; }',
+    '.aq-option { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 11px 12px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.045); color: var(--text); text-align: left; }',
+    '.aq-option:hover { background: rgba(255,255,255,.09); transform: translateY(-1px); }',
+    '.aq-option strong { font-size: 13.5px; }',
+    '.aq-option small { grid-column: 1; color: var(--muted); font-size: 12px; line-height: 1.35; }',
+    '.aq-option i { grid-row: 1 / span 2; align-self: center; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 900; color: transparent; border: 1px solid var(--border); }',
+    '.aq-option.active { border-color: var(--accent); background: rgba(255,204,0,.13); }',
+    '.aq-option.active i { background: var(--accent); border-color: transparent; color: #17172b; }',
+    'body[data-theme=sync] .aq-option.active { background: rgba(230,33,23,.15); }',
+    'body[data-theme=sync] .aq-option.active i { color: #fff; }',
+    'body[data-theme=apple] .aq-panel { background: rgba(28,28,34,.94); backdrop-filter: blur(24px) saturate(160%); }',
+    'body[data-theme=happynw] .aq-panel { background: rgba(3,20,12,.97); border-color: rgba(255,255,255,.16); }',
+    'body[data-theme=minimal] .aq-panel { background: #111; border-color: rgba(255,255,255,.18); }'
+  ].join(String.fromCharCode(10));
+  document.head.appendChild(style);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'audioQualityBtn';
+  button.className = 'aq-btn';
+  button.setAttribute('aria-haspopup', 'true');
+  button.setAttribute('aria-expanded', 'false');
+  button.innerHTML = '<span>HQ</span>';
+  const panel = document.createElement('div');
+  panel.id = 'audioQualityPanel';
+  panel.className = 'aq-panel';
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Качество звука');
+  const title = document.createElement('h3');
+  title.textContent = 'Качество звука';
+  const hint = document.createElement('p');
+  hint.textContent = 'Режим применяется сразу и сохраняется для следующих треков.';
+  const options = document.createElement('div');
+  options.className = 'aq-options';
+  AUDIO_QUALITY_ORDER.forEach(function (value) {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.className = 'aq-option';
+    option.dataset.audioQuality = value;
+    const name = document.createElement('strong');
+    name.textContent = AUDIO_QUALITIES[value].label;
+    const description = document.createElement('small');
+    description.textContent = AUDIO_QUALITIES[value].description;
+    const check = document.createElement('i');
+    check.textContent = '✓';
+    option.appendChild(name);
+    option.appendChild(check);
+    option.appendChild(description);
+    option.addEventListener('click', function (event) { event.stopPropagation(); panel.classList.remove('open'); button.setAttribute('aria-expanded', 'false'); setAudioQuality(value); });
+    options.appendChild(option);
+  });
+  panel.appendChild(title);
+  panel.appendChild(hint);
+  panel.appendChild(options);
+  if (eqBtn && eqBtn.parentNode === volume) volume.insertBefore(button, eqBtn); else volume.insertBefore(button, volume.firstChild);
+  document.body.appendChild(panel);
+  function positionPanel() { const rect = button.getBoundingClientRect(); const width = panel.offsetWidth || 318; panel.style.left = Math.max(16, Math.min(window.innerWidth - width - 16, rect.right - width)) + 'px'; panel.style.bottom = Math.max(16, window.innerHeight - rect.top + 14) + 'px'; }
+  button.addEventListener('click', function (event) { event.stopPropagation(); positionPanel(); const open = panel.classList.toggle('open'); button.setAttribute('aria-expanded', String(open)); });
+  panel.addEventListener('click', function (event) { event.stopPropagation(); });
+  document.addEventListener('click', function (event) { if (!panel.contains(event.target) && !button.contains(event.target)) { panel.classList.remove('open'); button.setAttribute('aria-expanded', 'false'); } });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') { panel.classList.remove('open'); button.setAttribute('aria-expanded', 'false'); } });
+  window.addEventListener('resize', function () { if (panel.classList.contains('open')) positionPanel(); });
+  window.__yandexVibeAudioQuality = { get: function () { return { quality: audioQuality, graphReady: Boolean(qualityDryGain), wet: qualityWetGain ? qualityWetGain.gain.value : 0, options: panel.querySelectorAll('[data-audio-quality]').length }; }, set: setAudioQuality };
+  syncAudioQualityUi();
+}
+createAudioQualityUi();
 function ensureAudioGraph() {
   if (eqGraphReady) {
     if (audioContext && audioContext.state === 'suspended') audioContext.resume();
@@ -767,7 +996,7 @@ function ensureAudioGraph() {
     eqAnalyser.smoothingTimeConstant = 0.78;
     eqFreqData = new Uint8Array(eqAnalyser.frequencyBinCount);
     eqGain = audioContext.createGain();
-    eqAnalyser.connect(eqGain);
+    setupAudioQualityGraph();
     eqGain.connect(audioContext.destination);
     const source = audioContext.createMediaElementSource(audio);
     let node = source;
@@ -1119,7 +1348,7 @@ async function loadTrack(index, autoplay) {
     let lastError = null;
     for (let attempt = 0; attempt < 2 && !url; attempt++) {
       try {
-        url = await withTimeout(window.desktopAPI.getStreamUrl(token(), track), track.source === 'soundcloud' ? 90000 : 10000);
+        url = await withTimeout(window.desktopAPI.getStreamUrl(token(), track, audioQuality), track.source === 'soundcloud' ? 90000 : 10000);
         if (!url || typeof url !== 'string') throw new Error('empty stream url');
       } catch (error) {
         lastError = error;
@@ -1148,7 +1377,7 @@ async function loadTrack(index, autoplay) {
     trackLoading = false;
     consecutiveLoadFailures = 0;
     setPlaying(true);
-    try { const upcoming = queue.slice(current + 1, current + 4).find(function (item) { return item && item.source === 'soundcloud'; }); if (upcoming && window.desktopAPI && window.desktopAPI.getStreamUrl) window.desktopAPI.getStreamUrl(token(), upcoming).catch(function () {}); } catch (error) {}
+    try { const upcoming = queue.slice(current + 1, current + 4).find(function (item) { return item && item.source === 'soundcloud'; }); if (upcoming && window.desktopAPI && window.desktopAPI.getStreamUrl) window.desktopAPI.getStreamUrl(token(), upcoming, audioQuality).catch(function () {}); } catch (error) {}
     accountStatus.textContent = waveActive ? 'Вайб-океан играет' : 'подключено';
   } catch (error) {
     if (seq !== loadSeq) return;
@@ -2358,7 +2587,7 @@ document.querySelectorAll('[data-pref]').forEach(function (button) {
 const waveSkipKnownToggle = document.getElementById('waveSkipKnownToggle');
 if (waveSkipKnownToggle) {
   waveSkipKnownToggle.addEventListener('change', async function () {
-    appSettings.waveSkipKnown = Boolean(waveSkipKnownToggle.checked);
+    appSettings.waveSkipKnown = Boolean(waveSkipKnownToggle.checked); try { oceanSettings.skipKnown = appSettings.waveSkipKnown; oceanSave(); } catch (error) {}
     applyAppSettings();
     if (appSettings.waveSkipKnown) {
       const known = await refreshKnownWaveTracks(true);
@@ -4416,6 +4645,96 @@ audio.addEventListener('playing', function () {
   const listEl = panel.querySelector('.plugins-list');
   const statusEl = panel.querySelector('.plugins-status');
   let plugins = [];
+  let pluginSecuritySettings = { checkEnabled: true, disableCheck: false };
+  const securityBox = document.createElement('section');
+  securityBox.className = 'plugin-security-settings';
+  securityBox.innerHTML = '<div class="plugin-security-settings-head"><span class="plugin-security-shield" aria-hidden="true">⛨</span><span><strong>Детект опасных плагинов</strong><small>YandexVibe разбирает код каждого плагина перед включением. Доверенные плагины вносят разработчики по точному хэшу содержимого, а недоверенные при включённой проверке не запускаются.</small></span></div>' +
+    '<label class="plugin-security-disable"><span><strong>Отключить проверку плагинов</strong><small>После отключения можно будет включать недоверенные и опасные плагины. Ответственность за такой запуск полностью на вас.</small></span><input type="checkbox"></label>' +
+    '<p class="plugin-security-state" aria-live="polite"></p>';
+  panel.insertBefore(securityBox, dropzone);
+  const securityToggle = securityBox.querySelector('input');
+  const securityState = securityBox.querySelector('.plugin-security-state');
+  const securityOverlay = document.createElement('div');
+  securityOverlay.className = 'plugin-security-overlay';
+  securityOverlay.hidden = true;
+  securityOverlay.innerHTML = '<section class="plugin-security-dialog" role="dialog" aria-modal="true" aria-labelledby="pluginSecurityTitle"><span class="plugin-security-dialog-icon" aria-hidden="true">!</span><h3 id="pluginSecurityTitle"></h3><p class="plugin-security-dialog-summary"></p><div class="plugin-security-reasons"></div><p class="plugin-security-dialog-note"></p><button type="button" class="plugin-security-close">Понятно</button></section>';
+  document.body.appendChild(securityOverlay);
+  const securityClose = securityOverlay.querySelector('.plugin-security-close');
+  function closePluginSecurityDialog() { securityOverlay.hidden = true; }
+  securityClose.addEventListener('click', closePluginSecurityDialog);
+  securityOverlay.addEventListener('click', function (event) { if (event.target === securityOverlay) closePluginSecurityDialog(); });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && !securityOverlay.hidden) closePluginSecurityDialog(); });
+  function renderSecuritySettings() {
+    const disabled = Boolean(pluginSecuritySettings && pluginSecuritySettings.disableCheck);
+    const trusted = pluginSecuritySettings && pluginSecuritySettings.trusted ? pluginSecuritySettings.trusted : null;
+    const source = trusted && trusted.source === 'remote' ? 'GitHub' : trusted && trusted.source === 'cache' ? 'локальный кэш' : 'встроенный список';
+    const trustedText = trusted ? ' Доверенный список обновляется динамически, ревизия ' + trusted.revision + ', плагинов ' + trusted.count + ', источник ' + source + '.' : '';
+    securityToggle.checked = disabled;
+    securityBox.classList.toggle('is-disabled', disabled);
+    securityState.textContent = (disabled ? 'Проверка отключена. Недоверенные и опасные плагины можно включать вручную.' : 'Проверка включена. Запустятся только доверенные плагины YandexVibe.') + trustedText;
+  }
+  async function refreshSecuritySettings() {
+    if (window.desktopAPI && window.desktopAPI.getPluginSecuritySettings) {
+      try { pluginSecuritySettings = await window.desktopAPI.getPluginSecuritySettings(); } catch (error) {}
+    }
+    renderSecuritySettings();
+  }
+  securityToggle.addEventListener('change', async function () {
+    securityToggle.disabled = true;
+    try {
+      pluginSecuritySettings = await window.desktopAPI.setPluginSecurityCheckDisabled(securityToggle.checked);
+      renderSecuritySettings();
+      await refreshPlugins(true);
+      setStatus(pluginSecuritySettings.disableCheck ? 'Проверка плагинов отключена. Недоверенные плагины теперь можно включать вручную.' : 'Проверка плагинов включена. Недоверенные плагины выгружены и заблокированы.');
+    } catch (error) {
+      securityToggle.checked = !securityToggle.checked;
+      setStatus('Не удалось изменить настройку проверки плагинов.', true);
+    } finally {
+      securityToggle.disabled = false;
+    }
+  });
+  function pluginRiskLabel(security) {
+    if (!security) return 'риск не определён';
+    if (security.risk === 'dangerous') return 'опасный плагин';
+    if (security.risk === 'suspicious') return 'подозрительный плагин';
+    return 'явных опасных признаков нет';
+  }
+  function showPluginSecurityDialog(plugin) {
+    const security = plugin.security || {};
+    const findings = Array.isArray(security.findings) ? security.findings : [];
+    const reasons = Array.isArray(security.blockReasons) ? security.blockReasons : [];
+    securityOverlay.querySelector('h3').textContent = plugin.blocked ? 'Плагин не включён' : 'Проверка плагина';
+    securityOverlay.querySelector('.plugin-security-dialog-summary').textContent = plugin.name + ' · ' + (security.trusted ? 'доверенный плагин' : 'недоверенный плагин') + ' · ' + pluginRiskLabel(security) + ' · риск ' + (Number(security.score) || 0) + '/100';
+    const list = securityOverlay.querySelector('.plugin-security-reasons');
+    list.innerHTML = '';
+    reasons.forEach(function (reason) {
+      const item = document.createElement('p');
+      item.className = 'plugin-security-block-reason';
+      item.textContent = reason;
+      list.appendChild(item);
+    });
+    findings.slice(0, 8).forEach(function (finding) {
+      const item = document.createElement('article');
+      item.className = 'plugin-security-finding is-' + (finding.severity || 'low');
+      const title = document.createElement('strong');
+      title.textContent = finding.title || 'Подозрительный признак';
+      const detail = document.createElement('small');
+      detail.textContent = (finding.detail || '') + (finding.file ? ' Файл ' + finding.file + (finding.line ? ', строка ' + finding.line : '') + '.' : '');
+      item.appendChild(title);
+      item.appendChild(detail);
+      list.appendChild(item);
+    });
+    if (!findings.length) {
+      const clean = document.createElement('p');
+      clean.className = 'plugin-security-clean';
+      clean.textContent = security.trusted ? 'Хэш плагина совпал с доверенным списком YandexVibe.' : 'Статический анализ не нашёл явных стиллеров, кражи токена или других опасных признаков. Плагин всё равно остаётся недоверенным, потому что его нет в списке разработчиков.';
+      list.appendChild(clean);
+    }
+    securityOverlay.querySelector('.plugin-security-dialog-note').textContent = plugin.blocked ? 'В этой плашке проверку отключить нельзя. Если вы осознанно хотите запускать недоверенные плагины, включите тумблер «Отключить проверку плагинов» в настройках плагинов.' : 'Статический анализ показывает признаки риска и не может гарантировать, что любой код полностью безопасен.';
+    securityOverlay.hidden = false;
+    securityClose.focus();
+  }
+
   const runtimes = new Map();
   let lastTrackKey = '';
   function setStatus(message, isError) {
@@ -4423,11 +4742,12 @@ audio.addEventListener('playing', function () {
     statusEl.classList.toggle('is-error', Boolean(isError));
   }
   function selectSection(name) {
+    if (name !== 'main' && name !== 'plugins') return;
     modal.classList.toggle('settings-tab-plugins', name === 'plugins');
     panel.hidden = name !== 'plugins';
     nav.querySelectorAll('button').forEach(function (button) { button.classList.toggle('active', button.dataset.settingsSection === name); });
     modal.scrollTop = 0;
-    if (name === 'plugins') refreshPlugins(false);
+    if (name === 'plugins') refreshPlugins(true);
   }
   nav.addEventListener('click', function (event) {
     const button = event.target.closest('button[data-settings-section]');
@@ -4478,11 +4798,12 @@ audio.addEventListener('playing', function () {
     } catch (error) { console.error('Plugin deactivate error', id, error); }
     runtime.styles.forEach(function (style) { style.remove(); });
     runtime.elements.forEach(function (element) { element.remove(); });
+    document.querySelectorAll('[data-plugin-id="' + id + '"]').forEach(function (element) { element.remove(); });
     runtimes.delete(id);
   }
   function loadPlugin(plugin) {
     unloadPlugin(plugin.id);
-    if (!plugin.enabled || plugin.error) return;
+    if (!plugin.enabled || plugin.error || plugin.blocked) return;
     const runtime = { plugin: plugin, listeners: {}, styles: [], elements: [], cleanup: null };
     runtimes.set(plugin.id, runtime);
     const api = {
@@ -4681,6 +5002,23 @@ audio.addEventListener('playing', function () {
         error.textContent = plugin.error;
         meta.appendChild(error);
       }
+      if (plugin.security) {
+        const securitySummary = document.createElement('div');
+        securitySummary.className = 'plugin-security-summary is-' + (plugin.security.risk || 'safe') + (plugin.security.trusted ? ' is-trusted' : '');
+        const securityBadge = document.createElement('strong');
+        securityBadge.textContent = plugin.security.trusted ? 'Доверенный' : plugin.blocked ? 'Недоверенный · заблокирован' : 'Недоверенный';
+        const securityRisk = document.createElement('span');
+        securityRisk.textContent = pluginRiskLabel(plugin.security) + ' · риск ' + (Number(plugin.security.score) || 0) + '/100';
+        const securityDetails = document.createElement('button');
+        securityDetails.type = 'button';
+        securityDetails.className = 'plugin-security-details';
+        securityDetails.textContent = plugin.blocked ? 'Почему заблокирован?' : 'Результат проверки';
+        securityDetails.addEventListener('click', function () { showPluginSecurityDialog(plugin); });
+        securitySummary.appendChild(securityBadge);
+        securitySummary.appendChild(securityRisk);
+        securitySummary.appendChild(securityDetails);
+        meta.appendChild(securitySummary);
+      }
       const toggleLabel = document.createElement('label');
       toggleLabel.className = 'plugin-toggle';
       toggleLabel.title = plugin.enabled ? 'Выключить плагин' : 'Включить плагин';
@@ -4689,6 +5027,12 @@ audio.addEventListener('playing', function () {
       toggle.checked = Boolean(plugin.enabled);
       toggle.disabled = Boolean(plugin.error);
       toggle.addEventListener('change', async function () {
+        if (toggle.checked && plugin.blocked) {
+          toggle.checked = false;
+          showPluginSecurityDialog(plugin);
+          setStatus('Плагин ' + plugin.name + ' заблокирован проверкой безопасности.', true);
+          return;
+        }
         toggle.disabled = true;
         try {
           const updated = await window.desktopAPI.setPluginEnabled(plugin.id, toggle.checked);
@@ -4731,13 +5075,17 @@ audio.addEventListener('playing', function () {
   }
   async function refreshPlugins(loadAll) {
     try {
+      await refreshSecuritySettings();
       plugins = await window.desktopAPI.listPlugins();
       renderList();
       if (loadAll) {
         Array.from(runtimes.keys()).forEach(function (id) {
           if (!plugins.some(function (plugin) { return plugin.id === id; })) unloadPlugin(id);
         });
-        plugins.forEach(loadPlugin);
+        plugins.forEach(function (plugin) {
+          if (!plugin.enabled || plugin.error || plugin.blocked) unloadPlugin(plugin.id);
+          else if (!runtimes.has(plugin.id)) loadPlugin(plugin);
+        });
       }
       if (!statusEl.textContent) setStatus(plugins.length ? 'Установлено плагинов: ' + plugins.length + '.' : '');
     } catch (error) { setStatus('Не удалось загрузить список плагинов.', true); }
@@ -4761,7 +5109,12 @@ audio.addEventListener('playing', function () {
     renderList();
     const current = plugins.find(function (plugin) { return plugin.id === installed.id; }) || installed;
     loadPlugin(current);
-    setStatus('Плагин ' + current.name + ' установлен и включён.');
+    if (current.blocked) {
+      setStatus('Плагин ' + current.name + ' установлен, но проверка безопасности не дала его включить.', true);
+      showPluginSecurityDialog(current);
+    } else {
+      setStatus(current.enabled ? 'Плагин ' + current.name + ' установлен и включён.' : 'Плагин ' + current.name + ' установлен и пока выключен.');
+    }
   }
   async function installFiles(files) {
     for (const file of Array.from(files || [])) {
@@ -4986,7 +5339,8 @@ let oceanPreset = localStorage.getItem('oceanPreset') || 'flow';
 if (!OCEAN_PRESETS[oceanPreset]) oceanPreset = 'flow';
 let oceanSettings = null;
 try { oceanSettings = JSON.parse(localStorage.getItem('oceanSettings') || 'null'); } catch (error) {}
-if (!oceanSettings) oceanSettings = Object.assign({ likeInfluence: 75, language: 'auto', explicit: 'auto' }, OCEAN_PRESETS[oceanPreset]);
+if (!oceanSettings) oceanSettings = Object.assign({ likeInfluence: 75, language: 'auto', explicit: 'auto', skipKnown: Boolean(appSettings.waveSkipKnown) }, OCEAN_PRESETS[oceanPreset]);
+if (typeof oceanSettings.skipKnown !== 'boolean') oceanSettings.skipKnown = Boolean(appSettings.waveSkipKnown);
 let oceanProfile = { tracks: {}, artists: {}, genres: {}, sources: {}, disliked: [], skipStreak: [] };
 try { Object.assign(oceanProfile, JSON.parse(localStorage.getItem('oceanProfile') || '{}')); } catch (error) {}
 if (!Array.isArray(oceanProfile.disliked)) oceanProfile.disliked = [];
@@ -5005,8 +5359,57 @@ function oceanWantedLanguage() { return oceanSettings.language === 'auto' ? ocea
 function oceanLanguageStrict() { return Boolean(oceanSettings.language && oceanSettings.language !== 'auto' && oceanSettings.language !== 'any'); }
 function oceanTrackLanguage(track) { return track && track.actualLanguage ? track.actualLanguage : detectWaveTrackLanguage(null, track); }
 function oceanLanguageOk(track) { const wanted = oceanWantedLanguage(); if (!wanted || wanted === 'any') return true; const detected = oceanTrackLanguage(track); if (oceanLanguageStrict()) return detected === wanted; return detected === wanted || detected === 'unknown'; }
+let oceanKnownIdsCache = new Set();
+let oceanKnownKeysCache = new Set();
+function oceanRememberKnownId(set, value) {
+  if (value === null || value === undefined || value === '') return;
+  const text = String(value);
+  if (text === 'sc') return;
+  set.add(text);
+  if (text.indexOf('sc:') !== 0) set.add(text.split(':')[0]);
+}
+function oceanRefreshKnownCache(extraIds) {
+  const ids = new Set();
+  const keys = new Set();
+  playedTrackIds.forEach(function (id) { oceanRememberKnownId(ids, id); });
+  waveHistoryIds.forEach(function (id) { oceanRememberKnownId(ids, id); });
+  likedIds.forEach(function (id) { oceanRememberKnownId(ids, id); });
+  waveLibraryKnownIds.forEach(function (id) { oceanRememberKnownId(ids, id); });
+  if (extraIds) extraIds.forEach(function (id) { oceanRememberKnownId(ids, id); });
+  likedTracks.forEach(function (track) {
+    if (!track) return;
+    oceanRememberKnownId(ids, track.id);
+    oceanRememberKnownId(ids, track.rawId);
+    oceanRememberKnownId(ids, track.fullId);
+    const key = oceanKey(track);
+    if (key && key !== '|') keys.add(key);
+  });
+  Object.keys(oceanProfile.tracks || {}).forEach(function (id) {
+    oceanRememberKnownId(ids, id);
+    const history = oceanProfile.tracks[id];
+    if (history && history.key && history.key !== '|') keys.add(history.key);
+  });
+  ids.delete('sc');
+  oceanKnownIdsCache = ids;
+  oceanKnownKeysCache = keys;
+  return ids;
+}
+function oceanIsKnownTrack(track) {
+  if (!oceanSettings.skipKnown || !track) return false;
+  if (!oceanKnownIdsCache.size && !oceanKnownKeysCache.size) oceanRefreshKnownCache();
+  const ids = [];
+  [track.id, track.rawId, track.fullId].forEach(function (value) {
+    if (value === null || value === undefined || value === '') return;
+    const text = String(value);
+    ids.push(text);
+    if (text.indexOf('sc:') !== 0) ids.push(text.split(':')[0]);
+  });
+  if (ids.some(function (id) { return oceanKnownIdsCache.has(id); })) return true;
+  const key = oceanKey(track);
+  return Boolean(key && key !== '|' && oceanKnownKeysCache.has(key));
+}
 function oceanSettingsSignature() { return JSON.stringify({ preset: oceanPreset, settings: oceanSettings, mood: appSettings.waveMood, diversity: appSettings.waveDiversity, language: appSettings.waveLanguage }); }
-function oceanSyncToAppSettings() { if (!oceanSettings.mood) oceanSettings.mood = OCEAN_PRESETS[oceanPreset].mood; if (!oceanSettings.diversity) oceanSettings.diversity = OCEAN_PRESETS[oceanPreset].diversity; appSettings.waveMood = oceanSettings.mood; appSettings.waveDiversity = oceanSettings.diversity; appSettings.waveLanguage = oceanSettings.language === 'auto' ? 'any' : (oceanSettings.language || 'any'); appSettings.waveSkipKnown = false; try { localStorage.removeItem('waveSettingsApplied'); localStorage.removeItem('waveReserveTracks'); localStorage.removeItem('waveReserveSettings'); applyAppSettings(); } catch (error) {} oceanSave(); oceanSyncControls(); }
+function oceanSyncToAppSettings() { if (!oceanSettings.mood) oceanSettings.mood = OCEAN_PRESETS[oceanPreset].mood; if (!oceanSettings.diversity) oceanSettings.diversity = OCEAN_PRESETS[oceanPreset].diversity; appSettings.waveMood = oceanSettings.mood; appSettings.waveDiversity = oceanSettings.diversity; appSettings.waveLanguage = oceanSettings.language === 'auto' ? 'any' : (oceanSettings.language || 'any'); appSettings.waveSkipKnown = Boolean(oceanSettings.skipKnown); try { localStorage.removeItem('waveSettingsApplied'); localStorage.removeItem('waveReserveTracks'); localStorage.removeItem('waveReserveSettings'); applyAppSettings(); } catch (error) {} oceanSave(); oceanSyncControls(); }
 function restartOceanWithSettings(delay) { oceanSyncToAppSettings(); if (!oceanActive && !waveActive) { accountStatus.textContent = 'настройки Вайб-Океана применены'; return; } if (oceanRestartTimer) clearTimeout(oceanRestartTimer); accountStatus.textContent = 'перезапускаю Вайб-Океан с новыми настройками'; oceanRestartTimer = setTimeout(function () { oceanRestartTimer = 0; const result = loadWave(); if (result && result.catch) result.catch(function () {}); }, Math.max(0, Number(delay) || 0)); }
 let oceanTasteCache = { sig: '', profile: null };
 const oceanArtistCache = {};
@@ -5160,6 +5563,7 @@ async function oceanArtistPool() {
 }
 function oceanBad(track) {
   if (!track || !track.id || !track.title) return true;
+  if (oceanIsKnownTrack(track)) return true;
   const d = Number(track.duration) || 0;
   if (d && (d < 55 || d > 540)) return true;
   const s = oceanNorm(track.title + ' ' + (track.genre || ''));
@@ -5284,6 +5688,8 @@ async function oceanBatch(target, append) {
   const batchSignature = oceanSettingsSignature();
   const seen = new Set();
   queue.forEach(function (t) { seen.add(oceanKey(t)); seen.add(String(t.id)); });
+  const knownPromise = oceanSettings.skipKnown ? refreshKnownWaveTracks(false).then(function (ids) { oceanRefreshKnownCache(ids); }).catch(function () { oceanRefreshKnownCache(); }) : Promise.resolve();
+  if (oceanSettings.skipKnown) oceanRefreshKnownCache();
   const scShare = Math.max(0, Math.min(100, Number(oceanSettings.scShare) || 50));
   const novelty = Math.max(0, Math.min(100, Number(oceanSettings.novelty) || 50));
   const jobs = await Promise.allSettled([
@@ -5298,6 +5704,7 @@ async function oceanBatch(target, append) {
   if (!waveRaw.length) {
     try { waveRaw = await fetchWaveBatch(10, append, { maxRounds: 12, budgetMs: 9000, allowUnknownLanguage: false, ignoreSkipKnown: true, ignoreHistory: true, ignoreExclude: true }); } catch (error) {}
   }
+  await knownPromise;
   if (batchSignature !== oceanSettingsSignature()) return [];
   function cleanPool(list) {
     const cleaned = oceanClean(list || [], seen);
@@ -5376,7 +5783,7 @@ function oceanRecord(track, seconds, forced) {
   const ratio = forced === 'finished' ? 1 : duration ? Math.max(0, Math.min(1, (Number(seconds) || 0) / duration)) : (Number(seconds) > 30 ? 0.5 : 0);
   oceanLastRecord = { id: id, at: now };
   const h = oceanProfile.tracks[id] || { plays: 0, finishes: 0, skips: 0, ratio: 0 };
-  h.plays++; h.ratio = Math.max(h.ratio || 0, ratio); h.at = now;
+  h.plays++; h.key = oceanKey(track); h.ratio = Math.max(h.ratio || 0, ratio); h.at = now;
   const artist = oceanArtist(track);
   if (ratio >= 0.82) { h.finishes++; oceanBump(oceanProfile.artists, artist, 1.2); oceanBump(oceanProfile.genres, oceanGenre(track), 0.8); oceanBump(oceanProfile.sources, track.source || 'yandex', 0.35); oceanProfile.skipStreak = []; }
   else if (ratio >= 0.45) { oceanBump(oceanProfile.artists, artist, 0.35); oceanProfile.skipStreak = []; }
@@ -5403,7 +5810,7 @@ toggleLike = async function (track, element) {
 };
 function oceanApplyPreset(name) {
   oceanPreset = OCEAN_PRESETS[name] ? name : 'flow';
-  const taste = { language: oceanSettings.language || 'auto', explicit: oceanSettings.explicit || 'auto', likeInfluence: oceanSettings.likeInfluence || 75 };
+  const taste = { language: oceanSettings.language || 'auto', explicit: oceanSettings.explicit || 'auto', likeInfluence: oceanSettings.likeInfluence || 75, skipKnown: Boolean(oceanSettings.skipKnown) };
   oceanSettings = Object.assign({}, OCEAN_PRESETS[oceanPreset], taste);
   oceanSyncToAppSettings();
 }
@@ -5457,6 +5864,7 @@ function oceanSyncPanel() {
   if (like) { like.textContent = track && track.liked ? '♥' : '♡'; like.classList.toggle('active', Boolean(track && track.liked)); }
 }
 (function oceanInit() {
+  appSettings.waveSkipKnown = Boolean(oceanSettings.skipKnown); applyAppSettings();
   const settings = document.getElementById('waveSettings');
   if (settings) { const h = settings.querySelector('h3'); if (h) h.textContent = 'Вайб-океан'; const p = settings.querySelector('p'); if (p) p.textContent = 'Пресет задаёт старт под настроение, а ползунки ниже полностью ваши.'; }
   if (settings && !document.getElementById('oceanSliders')) {
@@ -5632,7 +6040,7 @@ function oceanSyncPanel() {
   function prefOptions(pref, fallback) { const buttons = Array.from(document.querySelectorAll('[data-pref="' + pref + '"]')); return buttons.length ? buttons.map(function (button) { return [button.dataset.value, button.textContent.trim()]; }) : fallback; }
   function selectField(id, label, options) { return '<label class="ocean-extra-field"><span>' + label + '</span><select id="' + id + '">' + options.map(function (option) { return '<option value="' + option[0] + '">' + option[1] + '</option>'; }).join('') + '</select></label>'; }
   function setSelectValue(select, value, fallback) { if (!select) return; select.value = value; if (select.value !== value) select.value = fallback; }
-  function syncOceanExtraControls() { setSelectValue(document.getElementById('oceanMoodSelect'), oceanSettings.mood || appSettings.waveMood || 'all', 'all'); setSelectValue(document.getElementById('oceanDiversitySelect'), oceanSettings.diversity || appSettings.waveDiversity || 'favorite', 'favorite'); setSelectValue(document.getElementById('oceanLanguageSelect'), oceanSettings.language || 'auto', 'auto'); setSelectValue(document.getElementById('oceanExplicitSelect'), oceanSettings.explicit || 'auto', 'auto'); const first = document.getElementById('oceanFirstRun'); if (first) first.hidden = true; }
+  function syncOceanExtraControls() { setSelectValue(document.getElementById('oceanMoodSelect'), oceanSettings.mood || appSettings.waveMood || 'all', 'all'); setSelectValue(document.getElementById('oceanDiversitySelect'), oceanSettings.diversity || appSettings.waveDiversity || 'favorite', 'favorite'); setSelectValue(document.getElementById('oceanLanguageSelect'), oceanSettings.language || 'auto', 'auto'); setSelectValue(document.getElementById('oceanExplicitSelect'), oceanSettings.explicit || 'auto', 'auto'); const knownToggle = document.getElementById('oceanSkipKnownToggle'); if (knownToggle) knownToggle.checked = Boolean(oceanSettings.skipKnown); const first = document.getElementById('oceanFirstRun'); if (first) first.hidden = true; }
   const originalOceanSyncControls = oceanSyncControls;
   oceanSyncControls = function () { originalOceanSyncControls(); syncOceanExtraControls(); };
   function refreshOceanQueue() { restartOceanWithSettings(0); }
@@ -5640,7 +6048,7 @@ function oceanSyncPanel() {
     const panel = document.getElementById('oceanPanel'); if (!panel || document.getElementById('oceanExtraToggle')) return;
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'oceanExtraToggle'; toggle.className = 'ocean-extra-toggle'; toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'oceanExtraSettings'); toggle.innerHTML = '<span class="ocean-extra-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span><span class="ocean-extra-label"><strong>Дополнительные настройки</strong><small>Настроение, язык и параметры потока</small></span><span class="ocean-extra-chevron" aria-hidden="true"></span>';
     const extra = document.createElement('div'); extra.id = 'oceanExtraSettings'; extra.className = 'ocean-extra-settings'; extra.hidden = true;
-    extra.innerHTML = '<div class="ocean-extra-grid">' + selectField('oceanMoodSelect', 'Настроение', prefOptions('waveMood', [['all', 'Любое'], ['calm', 'Спокойное'], ['active', 'Активное'], ['sad', 'Грустное']])) + selectField('oceanDiversitySelect', 'Подбор', [['favorite', 'Знакомое'], ['discover', 'Новое']]) + selectField('oceanLanguageSelect', 'Язык', [['auto', 'По вкусу'], ['any', 'Любой'], ['ru', 'Русский'], ['en', 'Иностранный'], ['without-words', 'Без слов']]) + selectField('oceanExplicitSelect', 'Откровенные тексты', [['auto', 'По вкусу'], ['allow', 'Можно'], ['block', 'Не надо']]) + '</div><div id="oceanExtraSliders"></div>';
+    extra.innerHTML = '<div class="ocean-extra-grid">' + selectField('oceanMoodSelect', 'Настроение', prefOptions('waveMood', [['all', 'Любое'], ['calm', 'Спокойное'], ['active', 'Активное'], ['sad', 'Грустное']])) + selectField('oceanDiversitySelect', 'Подбор', [['favorite', 'Знакомое'], ['discover', 'Новое']]) + selectField('oceanLanguageSelect', 'Язык', [['auto', 'По вкусу'], ['any', 'Любой'], ['ru', 'Русский'], ['en', 'Иностранный'], ['without-words', 'Без слов']]) + selectField('oceanExplicitSelect', 'Откровенные тексты', [['auto', 'По вкусу'], ['allow', 'Можно'], ['block', 'Не надо']]) + '</div><label class="ocean-extra-known-toggle"><span><strong>Не включать уже известные треки</strong><small>Океан будет пропускать прослушанные треки, лайки и треки из ваших плейлистов во всех пресетах.</small></span><input type="checkbox" id="oceanSkipKnownToggle"></label><div id="oceanExtraSliders"></div>';
     panel.appendChild(toggle); panel.appendChild(extra);
     const sliders = document.getElementById('oceanSliders'); const slidersHost = document.getElementById('oceanExtraSliders');
     if (sliders && slidersHost) { Array.from(sliders.querySelectorAll('label')).forEach(function (label) { if (label.querySelector('select')) label.remove(); }); const heading = sliders.querySelector('h4'); if (heading) heading.textContent = 'Параметры потока'; const text = sliders.querySelector('p'); if (text) text.textContent = 'Изменения сразу перезапустят океан с новыми настройками.'; slidersHost.appendChild(sliders); }
@@ -5651,6 +6059,7 @@ function oceanSyncPanel() {
     document.getElementById('oceanDiversitySelect').addEventListener('change', function (event) { oceanSettings.diversity = event.target.value; appSettings.waveDiversity = event.target.value; try { localStorage.removeItem('waveSettingsApplied'); } catch (error) {} oceanSave(); applyAppSettings(); syncOceanExtraControls(); refreshOceanQueue(); });
     document.getElementById('oceanLanguageSelect').addEventListener('change', function (event) { oceanSettings.language = event.target.value; appSettings.waveLanguage = event.target.value === 'auto' ? 'any' : event.target.value; try { localStorage.removeItem('waveSettingsApplied'); } catch (error) {} oceanSave(); applyAppSettings(); oceanSyncControls(); refreshOceanQueue(); });
     document.getElementById('oceanExplicitSelect').addEventListener('change', function (event) { oceanSettings.explicit = event.target.value; oceanSave(); oceanSyncControls(); refreshOceanQueue(); });
+    document.getElementById('oceanSkipKnownToggle').addEventListener('change', function (event) { oceanSettings.skipKnown = Boolean(event.target.checked); appSettings.waveSkipKnown = oceanSettings.skipKnown; try { localStorage.removeItem('waveSettingsApplied'); localStorage.removeItem('waveReserveTracks'); localStorage.removeItem('waveReserveSettings'); } catch (error) {} oceanSave(); applyAppSettings(); syncOceanExtraControls(); refreshOceanQueue(); });
     syncOceanExtraControls();
     window.__yandexVibeOceanExtra = { setOpen: setOpen, isOpen: function () { return !extra.hidden; } };
   }
